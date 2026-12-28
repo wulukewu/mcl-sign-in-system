@@ -1,120 +1,132 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
-import { WEEKDAYS, api, attempt, dayOf, store } from '../store'
+import { computed, ref } from 'vue'
+import { change, confirmAction, dayOf, minutes, store, WEEKDAYS, weekday } from '../store'
+import { useTask } from '../useTask'
+import Modal from '../components/Modal.vue'
+import ShiftForm from '../components/ShiftForm.vue'
+import LeaveDialog from '../components/LeaveDialog.vue'
 
-const data = ref({ shifts: [], days_off: [] })
-const loaded = ref(false)
-const shift = reactive({ id: null, kind: 'weekly', days: [], date: store.me.today, start: '09:00', end: '17:00' })
-const off = reactive({ start: store.me.today, end: store.me.today, note: '' })
-const weekly = computed(() => data.value.shifts.filter((s) => s.weekday !== null))
-const single = computed(() => data.value.shifts.filter((s) => s.date))
-
-const load = () => attempt(async () => {
-  data.value = await api('GET', '/schedule')
-  loaded.value = true
+defineProps({ section: String })
+const weekly = computed(() => store.schedule.shifts.filter(s => s.weekday !== null))
+const singles = computed(() => store.schedule.shifts.filter(s => s.date))
+const days = computed(() => WEEKDAYS.map((name, index) => ({ name, shifts: weekly.value.filter(s => s.weekday === index) })))
+const title = { new: '新增班次', edit: '修改班次', bulk: '整批調整固定班' }
+const dialog = ref('')
+const saving = ref(false)
+const editing = ref(null)
+const { run, busy, error } = useTask()
+const chartRange = shift => ({
+  left: `${minutes(shift.start) / 14.4}%`, width: `${(minutes(shift.end) - minutes(shift.start)) / 14.4}%`,
 })
-onMounted(load)
-
-function edit(s) {
-  Object.assign(shift, { id: s.id, kind: s.date ? 'once' : 'weekly', days: s.date ? [] : [s.weekday], date: s.date || store.me.today, start: s.start, end: s.end })
-  document.getElementById('shift-form').scrollIntoView({ behavior: 'smooth', block: 'center' })
+function open(type, shift = null) {
+  editing.value = shift
+  dialog.value = type
 }
-function reset() {
-  Object.assign(shift, { id: null, days: [] })
-}
-function pickDay(index) {
-  if (shift.id) shift.days = [index]
-  else shift.days = shift.days.includes(index) ? shift.days.filter((d) => d !== index) : [...shift.days, index]
-}
-async function save() {
-  const time = { start: shift.start, end: shift.end }
-  const bodies = shift.kind === 'once' ? [{ date: shift.date, ...time }] : [...shift.days].sort().map((weekday) => ({ weekday, ...time }))
-  const ok = await attempt(async () => {
-    if (!bodies.length) throw new Error('請至少選一天')
-    if (shift.id) return api('PUT', `/shifts/${shift.id}`, bodies[0])
-    for (const body of bodies) await api('POST', '/shifts', body)
-  }, '排班已儲存')
-  await load()
-  if (ok) reset()
-}
-async function remove(path, text) {
-  if (confirm(text) && (await attempt(() => api('DELETE', path), '已刪除'))) load()
-}
-async function addOff() {
-  if (await attempt(() => api('POST', '/days-off', off), '請假日已加入')) {
-    off.note = ''
-    load()
-  }
+async function remove(row, off = false) {
+  const label = off ? `取消 ${dayOf(row.start)} 起的請假？` : `刪除${row.date ? dayOf(row.date) : WEEKDAYS[row.weekday]} ${row.start}–${row.end}？`
+  const msg = off ? '符合班表的未來場次將重新排程。' : '這個班的待執行打卡會取消。已簽到請記得自行簽退。'
+  if (!await confirmAction(label, msg, off ? '取消請假' : '刪除班次', true)) return
+  run(() => change('DELETE', `/${off ? 'days-off' : 'shifts'}/${row.id}`, {}, off ? '已取消請假' : '已刪除班次'))
 }
 </script>
 
 <template>
-  <h1>排班</h1>
-  <div class="grid">
-    <section class="card">
-      <h2>每週固定</h2>
-      <div class="week">
-        <div v-for="(name, i) in WEEKDAYS" :key="i" class="col">
-          <h3>{{ name }}</h3>
-          <div v-for="s in weekly.filter((w) => w.weekday === i)" :key="s.id" class="slot">
-            <span class="time">{{ s.start }}<br />{{ s.end }}</span>
-            <button class="link" @click="edit(s)">修改</button>
-            <button class="link" @click="remove(`/shifts/${s.id}`, `刪除${name} ${s.start}–${s.end}？`)">刪除</button>
-          </div>
-        </div>
-      </div>
-      <template v-if="single.length">
-        <h2>單次</h2>
-        <ul class="rows">
-          <li v-for="s in single" :key="s.id">
-            <span class="grow">{{ dayOf(s.date) }}</span><span class="time">{{ s.start }}–{{ s.end }}</span>
-            <button class="small" @click="edit(s)">修改</button>
-            <button class="small" @click="remove(`/shifts/${s.id}`, '刪除這個班？')">刪除</button>
-          </li>
-        </ul>
-      </template>
-      <p v-if="loaded && !data.shifts.length" class="hint">還沒有排班，用旁邊的表單加入。</p>
-    </section>
-
-    <div class="stack">
-      <form id="shift-form" class="card" @submit.prevent="save">
-        <h2>{{ shift.id ? '修改時段' : '新增時段' }}</h2>
-        <div class="seg">
-          <button type="button" :aria-pressed="shift.kind === 'weekly'" @click="shift.kind = 'weekly'">每週固定</button>
-          <button type="button" :aria-pressed="shift.kind === 'once'" @click="shift.kind = 'once'">只有一次</button>
-        </div>
-        <div v-if="shift.kind === 'weekly'" class="days" role="group" aria-label="星期">
-          <button v-for="(name, i) in WEEKDAYS" :key="i" type="button" :aria-label="name" :aria-pressed="shift.days.includes(i)" @click="pickDay(i)">{{ name[1] }}</button>
-        </div>
-        <label v-else>日期<input v-model="shift.date" type="date" :min="store.me.today" required /></label>
-        <div class="pair">
-          <label>簽到<input v-model="shift.start" type="time" required /></label>
-          <label>簽退<input v-model="shift.end" type="time" required /></label>
-        </div>
-        <div class="actions">
-          <button class="primary">{{ shift.id ? '儲存修改' : '加入排班' }}</button>
-          <button v-if="shift.id" type="button" @click="reset">取消</button>
-        </div>
-      </form>
-
-      <section class="card">
-        <h2>請假與放假</h2>
-        <p class="hint">這幾天不會自動打卡。國定假日不會自動排除，請自己加入。</p>
-        <ul class="rows">
-          <li v-for="d in data.days_off" :key="d.id">
-            <span class="grow">{{ dayOf(d.start) }}<template v-if="d.end !== d.start"> 到 {{ dayOf(d.end) }}</template> <small>{{ d.note }}</small></span>
-            <button class="small" @click="remove(`/days-off/${d.id}`, '刪除這段請假？')">刪除</button>
-          </li>
-        </ul>
-        <form @submit.prevent="addOff">
-          <div class="pair">
-            <label>從<input v-model="off.start" type="date" :min="store.me.today" required @change="off.end < off.start && (off.end = off.start)" /></label>
-            <label>到<input v-model="off.end" type="date" :min="off.start" required /></label>
-          </div>
-          <label>備註（可不填）<input v-model="off.note" maxlength="50" /></label>
-          <button>加入請假日</button>
-        </form>
-      </section>
+  <div class="page-title">
+    <h1>排班</h1>
+    <div class="actions">
+      <button @click="open('off')"><Icon name="leave" />請假</button>
+      <button class="primary" @click="open('new')"><Icon name="plus" />新增班次</button>
     </div>
   </div>
+  <p v-if="error" class="error" role="alert">{{ error }}</p>
+  <div v-if="!store.me.enabled" class="notice warn"><Icon name="pause" />自動打卡已暫停。<a href="#home">前往總覽</a></div>
+  <div class="cols">
+    <section class="surface pad weekly">
+      <div class="spread">
+        <h2>每週固定</h2>
+        <button v-if="weekly.length" class="compact" @click="open('bulk')"><Icon name="batch" />整批調整</button>
+      </div>
+      <template v-if="weekly.length">
+        <div class="shift-line scale" aria-hidden="true">
+          <div class="time">
+            <span v-for="n in ['00','06','12','18','24']" :key="n">{{ n }}</span>
+          </div>
+        </div>
+        <div v-for="(day, index) in days" :key="day.name" class="weekday">
+          <h3 :class="{ good: index === weekday(store.me.today) }">{{ day.name }}</h3>
+          <ul v-if="day.shifts.length">
+            <li v-for="s in day.shifts" :key="s.id" class="shift-line">
+              <div class="rail" aria-hidden="true"><i :style="chartRange(s)"></i></div>
+              <span class="time">{{ s.start }}–{{ s.end }}</span>
+              <div class="actions">
+                <button class="bare square" :aria-label="`修改${day.name} ${s.start}`" @click="open('edit', s)"><Icon name="edit" /></button>
+                <button class="bare square muted" :disabled="busy" :aria-label="`刪除${day.name} ${s.start}`" @click="remove(s)"><Icon name="trash" /></button>
+              </div>
+            </li>
+          </ul>
+          <span v-else class="hint">未排班</span>
+        </div>
+      </template>
+      <div v-else class="empty"><Icon name="schedule" :size="32" /><p>還沒有固定班</p><button @click="open('new')">加入第一班</button></div>
+    </section>
+    <aside class="stack">
+      <section class="surface pad stack tight">
+        <div class="actions"><Icon name="leave" class="accent" /><h2>請假與放假</h2></div>
+        <p class="hint">國定假日要自行加入。</p>
+        <p v-if="!store.schedule.days_off.length" class="hint">目前沒有請假日。</p>
+        <ul v-else class="special">
+          <li v-for="d in store.schedule.days_off" :key="d.id">
+            <div class="grow">
+              <b>{{ dayOf(d.start) }}</b><template v-if="d.end !== d.start"> 至 {{ dayOf(d.end) }}</template>
+              <p v-if="d.note" class="hint">{{ d.note }}</p>
+            </div>
+            <button class="bare accent compact" :aria-label="`取消請假：${dayOf(d.start)}`" :disabled="busy" @click="remove(d, true)">取消請假</button>
+          </li>
+        </ul>
+      </section>
+      <section class="surface pad stack tight">
+        <div class="actions"><Icon name="clock" class="accent" /><h2>單次班</h2></div>
+        <p v-if="!singles.length" class="hint">目前沒有單次班。</p>
+        <ul v-else class="special">
+          <li v-for="s in singles" :key="s.id">
+            <div class="grow"><b>{{ dayOf(s.date) }}</b><p class="time">{{ s.start }}–{{ s.end }}</p></div>
+            <button class="bare square" :aria-label="`修改 ${s.date} ${s.start}`" @click="open('edit', s)"><Icon name="edit" /></button>
+            <button class="bare square muted" :disabled="busy" :aria-label="`刪除 ${s.date} ${s.start}`" @click="remove(s)"><Icon name="trash" /></button>
+          </li>
+        </ul>
+      </section>
+      <p class="hint">依伺服器時區（{{ store.me.tz }}）排班。</p>
+    </aside>
+  </div>
+  <LeaveDialog v-if="dialog === 'off'" @close="dialog = ''" />
+  <Modal v-else-if="dialog" :title="title[dialog]" :busy="saving" @close="dialog = ''">
+    <ShiftForm :shift="editing" :bulk="dialog === 'bulk'" @busy="saving = $event" @saved="dialog = ''" @cancel="dialog = ''" />
+  </Modal>
 </template>
+
+<style>
+.weekly > .spread { margin-bottom: 18px; }
+.weekday { display: grid; grid-template-columns: 58px minmax(0, 1fr); align-items: center; padding: 12px 0; min-height: 68px; border-top: 1px solid var(--hair); }
+.weekday:last-child { padding-bottom: 0; }
+.weekday h3 { font-size: .9375rem; }
+.shift-line { display: grid; grid-template-columns: 1fr 112px 92px; gap: 24px; align-items: center; }
+.shift-line .actions { gap: 4px; }
+.shift-line .time { white-space: nowrap; }
+.rail {
+  position: relative;
+  height: 20px;
+  border-radius: 4px;
+  background: repeating-linear-gradient(to right, var(--hair) 0 1px, transparent 1px 25%), var(--well);
+}
+.rail i { position: absolute; inset-block: 0; border-radius: 3px; background: var(--lavender); border: 1px solid var(--arc); border-left-width: 4px; }
+.weekday:has(.good) .rail i { background: var(--leaf); border-color: var(--green); }
+.scale { margin-left: 58px; margin-bottom: 9px; color: var(--muted); font-size: .8125rem; }
+.scale div { display: flex; justify-content: space-between; margin-inline: -7px; }
+.special li { display: flex; gap: 6px; align-items: center; border-top: 1px solid var(--hair); padding-block: 14px; font-size: .9375rem; }
+.special li:last-child { padding-bottom: 0; }
+@media (max-width: 610px) {
+  .shift-line { grid-template-columns: 1fr 92px; gap: 6px; font-size: .875rem; }
+  .weekday { grid-template-columns: 46px minmax(0, 1fr); min-height: 58px; padding-block: 6px; }
+  .scale, .rail { display: none; }
+}
+</style>

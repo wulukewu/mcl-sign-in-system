@@ -127,6 +127,45 @@ def test_manual_punch(app, admin, puncher):
     assert puncher.calls == ["signin"]
 
 
+def test_panel_uses_last_observed_state_not_last_scheduled_job(app, admin, member):
+    db = app.state.db
+    me = admin.get("/api/me").json()
+    assert me["worked_seconds"] == me["worked_hours"] == 0
+    assert me["server_time"] > me["last_tick"] == 0
+    assert admin.get("/api/jobs").json()["attendance"] is None
+
+    def record(action, status, code, at):
+        db.run(
+            "INSERT INTO jobs (user_id, date, action, status, code, due_at, finished_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            me["id"], me["today"], action, status, code, me["server_time"], me["server_time"] + at,
+        )
+
+    record("signin", "already", "already", 1)
+    record("signout", "failed", "network", 2)
+    record("check", "success", "ok", 3)
+    record("signout", "skipped", "", 4)
+    jobs = admin.get("/api/jobs").json()
+    assert jobs["attendance"]["action"] == "signin"
+    assert jobs["last_punch"]["code"] == "network"
+    record("signout", "failed", "unverified", 5)
+    record("check", "failed", "internal", 6)
+    record("signin", "success", "ok", 0)
+    assert admin.get("/api/jobs").json()["attendance"]["code"] == "unverified"
+    record("signout", "failed", "not_signed_in", 7)
+    assert admin.get("/api/jobs").json()["attendance"]["code"] == "not_signed_in"
+    assert member.get("/api/jobs").json()["attendance"] is None
+    assert member.get("/api/jobs").json()["last_punch"] is None
+
+
+def test_admin_sees_notification_issue_without_details(app, admin, member):
+    uid = member.get("/api/me").json()["id"]
+    app.state.db.update("users", uid, notify_error="private error")
+    overview = admin.get("/api/admin")
+    assert "private error" not in overview.text
+    assert {u["id"] for u in overview.json()["users"] if u["notify_broken"]} == {uid}
+
+
 def test_missing_key_refuses_to_start(config):
     config.secret_key = ""
     with pytest.raises(RuntimeError, match="SECRET_KEY"):

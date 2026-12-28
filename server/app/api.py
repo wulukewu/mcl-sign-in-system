@@ -141,6 +141,7 @@ async def change_password(body: ChangePassword, user: User, request: Request, re
 @router.get("/me")
 async def me(user: User, request: Request):
     state = request.app.state
+    worked = state.scheduler.worked_seconds(user["id"])
     fields = (
         "id", "username", "is_admin", "enabled", "project", "content", "monthly_cap", "cred_mode",
         "cred_error", "lead_minutes", "notify_success", "discord_name", "notify_error",
@@ -150,7 +151,10 @@ async def me(user: User, request: Request):
         "has_webhook": bool(user["webhook_blob"]),
         "has_discord": bool(user["discord_id"]),
         "bot_enabled": state.notifier.bot is not None,
-        "worked_hours": round(state.scheduler.worked_seconds(user["id"]) / 3600, 1),
+        "worked_hours": round(worked / 3600, 1),
+        "worked_seconds": worked,
+        "server_time": now(),
+        "last_tick": state.scheduler.last_tick,
         "today": state.scheduler.today().isoformat(),
         "grace_minutes": state.config.grace_minutes,
         "tz": str(state.config.tz),
@@ -404,6 +408,23 @@ async def jobs(user: User, request: Request):
     state = request.app.state
     today = state.scheduler.today()
     return {
+        # A login test, a skipped job or a pre-submit failure says nothing about
+        # attendance. A possibly submitted punch invalidates the previous evidence.
+        "attendance": state.db.one(
+            "SELECT action, status, code, date, finished_at FROM jobs"
+            " WHERE user_id = ? AND action <> 'check' AND finished_at IS NOT NULL"
+            " AND (status IN ('success', 'already')"
+            " OR code IN ('not_signed_in', 'unverified', 'restart', 'internal'))"
+            " ORDER BY finished_at DESC, id DESC LIMIT 1",
+            user["id"],
+        ),
+        "last_punch": state.db.one(
+            "SELECT * FROM jobs WHERE user_id = ? AND action <> 'check'"
+            " AND status IN ('success', 'already', 'missed', 'failed', 'capped')"
+            " AND NOT (status = 'capped' AND action = 'signout')"
+            " ORDER BY finished_at DESC, id DESC LIMIT 1",
+            user["id"],
+        ),
         "upcoming": state.db.all(
             "SELECT * FROM jobs WHERE user_id = ? AND date >= ? AND action <> 'check'"
             " AND (status IN ('pending', 'running') OR (status = 'skipped' AND due_at > ?)) ORDER BY due_at",
@@ -474,7 +495,7 @@ async def admin_overview(_: Admin, request: Request):
     return {
         "users": state.db.all(
             "SELECT id, username, is_admin, disabled, enabled, created_at, cred_mode,"
-            " cred_error IS NOT NULL AS cred_broken,"
+            " cred_error IS NOT NULL AS cred_broken, notify_error IS NOT NULL AS notify_broken,"
             " (SELECT MAX(finished_at) FROM jobs WHERE user_id = users.id"
             "  AND status IN ('success', 'already') AND action <> 'check') AS last_success"
             " FROM users ORDER BY id"
