@@ -90,9 +90,11 @@ class Notifier:
     async def result(self, user: dict, job: dict) -> None:
         if job["status"] in ("success", "already") and not user["notify_success"]:
             return
+        # The button was pressed but the outcome is unknown: calling it a failure invites a second punch.
+        unsure = job["code"] == "unverified"
         await self.send(
             user,
-            f"{ACTIONS[job['action']]}{STATUS_NAMES[job['status']]}",
+            f"{ACTIONS[job['action']]}{'無法確認' if unsure else STATUS_NAMES[job['status']]}",
             f"排定時間：{self.clock(job['due_at'])}\n{job['message']}",
-            job["status"],
+            "unsure" if unsure else job["status"],
         )

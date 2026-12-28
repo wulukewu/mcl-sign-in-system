@@ -157,6 +157,13 @@ async def test_retry_and_credential_errors(sched, clock, puncher):
     assert status(sched, "signin", "2026-03-09") == "failed"
 
 
+async def test_unverified_is_not_announced_as_a_failure(sched, clock, puncher):
+    puncher.results = [Result("failed", "unverified", "請查看")]
+    await at(sched, clock, f"{MONDAY} 08:00")
+    await at(sched, clock, f"{MONDAY} 09:00")
+    assert sched.sent[-1][0] == "簽到無法確認" and puncher.calls == ["signin"]
+
+
 async def test_restart_while_running(sched, clock, puncher):
     await at(sched, clock, f"{MONDAY} 08:00")
     sched.db.run("UPDATE jobs SET status = 'running' WHERE action = 'signin' AND date = ?", MONDAY)
