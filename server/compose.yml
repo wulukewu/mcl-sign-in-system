@@ -1,0 +1,31 @@
+name: mcl-sign-in
+
+services:
+  app:
+    build:
+      context: .
+      target: server
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 75s # lets a punch in progress finish
+    shm_size: 512m
+    ports:
+      - "${BIND:-127.0.0.1:8080}:8080"
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?run ./setup.sh first}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      TZ: ${TZ:-Asia/Taipei}
+      DISCORD_BOT_TOKEN: ${DISCORD_BOT_TOKEN:-}
+      DEFAULT_PROJECT: ${DEFAULT_PROJECT:-}
+      DEFAULT_CONTENT: ${DEFAULT_CONTENT:-}
+      GRACE_MINUTES: ${GRACE_MINUTES:-15}
+      MAX_BROWSERS: ${MAX_BROWSERS:-2}
+    volumes:
+      - data:/data
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  data:

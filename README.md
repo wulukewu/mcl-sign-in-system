@@ -13,6 +13,11 @@ An auto sign-in/sign-out system for NCU HumanSys.
 
 **Docker Hub**: [wulukewu/mcl-sign-in-system](https://hub.docker.com/r/wulukewu/mcl-sign-in-system)
 
+## Two Ways to Run
+
+- **GitHub Actions or a one-off container** (this page): one person, one action per run.
+- **Self-hosted server** ([server/README.md](server/README.md), in Chinese): an always-on service with a web panel, per-user schedules, optional WireGuard, and Discord notifications. It verifies each punch and stops on a CAPTCHA instead of solving it.
+
 ## Quick Start
 
 Run the container with the following command, replacing `your_username`, `your_password`, and `your_otpauth_url` with your actual credentials:

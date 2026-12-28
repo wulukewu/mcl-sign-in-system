@@ -1,0 +1,25 @@
+name: server-test
+
+on:
+  pull_request:
+    paths:
+      - "server/**"
+      - ".github/workflows/server-test.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Run tests
+        run: |
+          docker build --target test -t server-test server
+          docker run --rm server-test
+
+      - name: Build the server image
+        run: docker build server
