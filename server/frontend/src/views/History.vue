@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { ACTIONS, clock, dayOf, isPunch, store } from '../store'
+import { ACTIONS, clock, dayOf, durationLabel, isPunch, store } from '../store'
 import { projectName, result } from '../jobs'
 import { projectKey } from '../projects'
 import JobNote from '../components/JobNote.vue'
@@ -26,12 +26,6 @@ const projects = computed(() => {
   for (const [name] of hours.value) names.set(projectKey(name), name)
   return [...names.values()]
 })
-function duration(seconds) {
-  const h = Math.floor(seconds / 3600)
-  const m = Math.floor(seconds / 60) % 60
-  if (seconds > 0 && !h && !m) return '不到 1 分'
-  return [h || !m ? `${h} 小時` : '', m ? `${m} 分` : ''].filter(Boolean).join(' ')
-}
 const shown = computed(() => store.jobs.history.filter(j => {
   if (project.value !== null && projectKey(projectName(j)) !== projectKey(project.value)) return false
   if (filter.value === '需處理') return result(j).problem
@@ -62,7 +56,7 @@ watch([filter, project], () => (limit.value = 30))
   <details class="surface breakdown" :open="section === 'hours'">
     <summary>
       <Icon class="chevron" name="chevron" :size="16" />本月各計畫
-      <span>合計 <b class="time">{{ me.worked_hours.toFixed(1) }}</b><template v-if="me.monthly_cap"> / {{ me.monthly_cap }}</template> 小時</span>
+      <span>已配對 <b>{{ durationLabel(me.worked_seconds) }}</b></span>
     </summary>
     <div class="stack tight">
       <p class="hint">僅計面板已配對的簽到與簽退。{{ me.monthly_cap ? `所有計畫共用 ${me.monthly_cap} 小時上限。` : '未設每月上限。' }}</p>
@@ -70,7 +64,7 @@ watch([filter, project], () => (limit.value = 30))
         <li v-for="[name, seconds] in hours" :key="name">
           <button class="bare" :aria-pressed="project === name" @click="project = project === name ? null : name">
             <span>{{ name || '舊紀錄（未記錄計畫）' }}</span>
-            <b class="nowrap">{{ duration(seconds) }}</b>
+            <b class="nowrap">{{ durationLabel(seconds) }}</b>
           </button>
         </li>
       </ul>
@@ -112,9 +106,9 @@ watch([filter, project], () => (limit.value = 30))
 .log-heading label { margin-left: auto; width: min(16rem, 56%); }
 .log-heading select { text-overflow: ellipsis; }
 .breakdown { padding-inline: var(--pad); }
-.breakdown summary { min-height: 58px; font-weight: 600; }
+.breakdown summary { min-height: 58px; font-weight: 600; flex-wrap: wrap; gap: 2px 8px; padding-block: 8px; }
 .breakdown summary span { margin-left: auto; color: var(--muted); font-weight: 400; }
-.breakdown .time { color: var(--ink); font-size: 1rem; }
+.breakdown summary b { color: var(--ink); font-variant-numeric: tabular-nums; }
 .breakdown > div { padding-bottom: 14px; }
 .breakdown li { border-top: 1px dashed var(--hair); }
 .breakdown button { width: 100%; justify-content: space-between; text-align: left; white-space: normal; gap: 14px; }

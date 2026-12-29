@@ -1,6 +1,6 @@
 <script setup>
-import { computed, ref } from 'vue'
-import { ACTIONS, change, clock, confirmAction, dayOf, isPunch, onLeave, refresh, relativeDay, store } from '../store'
+import { computed, ref, watch } from 'vue'
+import { ACTIONS, change, clock, confirmAction, dayOf, durationLabel, isPunch, onLeave, refresh, relativeDay, store } from '../store'
 import { advice, cause, matchesShift, overCap, plannedProject, projectRule, result } from '../jobs'
 import { checkProjects } from '../projects'
 import { useTask } from '../useTask'
@@ -15,6 +15,7 @@ const me = computed(() => store.me)
 const upcoming = computed(() => store.jobs.upcoming.filter(j => isPunch(j.action)))
 const last = computed(() => isPunch(store.jobs.last_punch?.action) ? store.jobs.last_punch : null)
 const open = computed(() => me.value.open_projects || [])
+const showPlans = ref(false)
 const recent = computed(() => store.jobs.history.slice(0, 5))
 const leave = ref(false)
 const expanded = ref(false)
@@ -79,9 +80,24 @@ const nextNote = computed(() => {
   if (onLeave(me.value.today) && next.value.date === me.value.today && next.value.action === 'signout') return '今天請假，原班仍會簽退'
   return next.value.date !== me.value.today ? todayNote.value : countdown.value
 })
-const used = computed(() => me.value.monthly_cap ? Math.min(1, me.value.worked_seconds / (3600 * me.value.monthly_cap)) : 0)
+const budget = computed(() => {
+  const { monthly_cap, worked_seconds, open_seconds = 0 } = me.value
+  if (!monthly_cap) return null
+  const limit = monthly_cap * 3600
+  const total = worked_seconds + open_seconds
+  return {
+    total,
+    paired: Math.min(1, worked_seconds / limit),
+    used: Math.min(1, total / limit),
+    remaining: Math.max(0, limit - total),
+  }
+})
 const listMissing = computed(() => me.value.cred_mode && !me.value.cred_error && me.value.projects_at == null)
 const planMissing = computed(() => listMissing.value || !me.value.cred_mode || !store.schedule.shifts.length)
+
+watch(() => open.value.length, count => {
+  if (!count) showPlans.value = false
+})
 
 function loadProjects() {
   const from = location.hash
@@ -154,43 +170,44 @@ async function toggleSkip(job) {
     <section class="surface instrument hero" aria-label="今日狀態">
       <Dial :spans="spans" />
       <div class="current" aria-live="polite">
-        <span class="status" :class="!me.enabled || blocked ? 'warn' : 'good'">
+        <span class="status automation" :class="!me.enabled || blocked ? 'warn' : 'good'">
           <Icon :name="!me.enabled ? 'pause' : blocked ? 'alert' : 'auto'" :size="16" />{{ automation }}
         </span>
         <h2 :class="{ warn: attendance.includes('確認') }">{{ attendance }}</h2>
-        <details v-if="open.length" class="open-plans">
-          <summary>
-            <span class="clip" :title="open[0]">{{ open[0] }}</span>
-            <span v-if="open.length > 1" class="nowrap">等 {{ open.length }} 項</span>
-            <Icon name="chevron" class="chevron" :size="15" />
-          </summary>
-          <p class="hint">面板尚未記錄簽退：</p>
-          <ul><li v-for="name in open" :key="name">{{ name }}</li></ul>
-        </details>
+        <button v-if="open.length" class="bare accent plan-toggle" :aria-expanded="showPlans"
+          aria-controls="open-plans" @click="showPlans = !showPlans">
+          <span v-if="open.length > 1">{{ open.length }} 個計畫未簽退</span>
+          <span v-else class="clip plan-name" :title="open[0]"><span class="sr-only">未簽退計畫：</span>{{ open[0] }}</span>
+          <Icon name="chevron" class="chevron" :size="15" />
+        </button>
         <div v-if="last" class="last">
           <span>上次：{{ relativeDay(last.date) }} <span class="time">{{ clock(last.finished_at || last.due_at) }}</span></span>
           <span class="last-result">{{ last.status === 'already' ? '' : ACTIONS[last.action] }}<Status :job="last" /></span>
           <small v-if="open.length !== 1 || last.resolved_project !== open[0]" class="clip" :title="recordPlan(last)">{{ recordPlan(last) }}</small>
         </div>
-        <p v-else-if="next" class="hint">尚無打卡紀錄</p>
+        <p v-else-if="next && attendance === '待簽到'" class="hint">尚無打卡紀錄</p>
         <button class="bare compact accent inspect" title="查詢人事系統簽到狀態，不會打卡" aria-haspopup="dialog" :aria-disabled="!!(busy || running)"
           @click="!busy && !running && (manual = 'inspect')">
           <Icon :name="running === 'inspect' ? 'refresh' : 'clock'" :class="{ spin: running === 'inspect' }" :size="16" />
           {{ running === 'inspect' ? '查詢中…' : '唯讀查詢' }}
         </button>
       </div>
+      <div v-if="open.length" v-show="showPlans" id="open-plans" class="open-plans">
+        <p class="hint">面板尚未記錄簽退的計畫</p>
+        <ul><li v-for="name in open" :key="name">{{ name }}</li></ul>
+      </div>
       <div class="next">
         <div>
           <p v-if="!me.enabled" class="next-main">排程暫停中</p>
           <p v-else-if="next" class="next-main">
-            {{ relativeDay(next.date) }} <b class="time">{{ clock(next.due_at) }}</b>
-            {{ blocked || overCap(next) || unresolved(next) ? '預排' : '自動' }}{{ ACTIONS[next.action] }}
+            <span>{{ relativeDay(next.date) }}</span> <b class="time">{{ clock(next.due_at) }}</b>
+            <span>{{ blocked || overCap(next) || unresolved(next) ? '預排' : '自動' }}{{ ACTIONS[next.action] }}</span>
           </p>
           <p v-else class="next-main">七天內無待打卡項目</p>
           <p class="hint" :class="{ warn: next && (overCap(next) || unresolved(next)) }">{{ nextNote }}</p>
         </div>
         <button v-if="next && me.enabled" class="bare accent compact shortcut" @click="!busy && toggleSkip(next)">跳過<Icon name="skip" :size="16" /></button>
-        <p v-if="next && me.enabled" class="clip next-plan" :title="plannedProject(next)">{{ plannedProject(next) }}</p>
+        <p v-if="next && me.enabled" class="clip plan-name next-plan" :title="plannedProject(next)">{{ plannedProject(next) }}</p>
       </div>
     </section>
 
@@ -198,7 +215,7 @@ async function toggleSkip(job) {
       <div v-if="last && result(last).problem" class="notice" :class="result(last).tone" role="alert">
         <Icon :name="result(last).icon" />
         <div class="grow">
-          <b>{{ ACTIONS[last.action] }}：{{ cause(last) }}</b>
+          <b>{{ relativeDay(last.date) }} <span class="time">{{ clock(last.due_at) }}</span> {{ ACTIONS[last.action] }}：{{ cause(last) }}</b>
           <JobNote :job="last" summary />
         </div>
         <a v-if="advice(last)[1] === 'portal'" href="#settings/portal">更新登入資料</a>
@@ -238,12 +255,28 @@ async function toggleSkip(job) {
           <a class="square muted" href="#settings/work" title="設定每月上限" aria-label="設定每月上限"><Icon name="settings" /></a>
         </div>
       </div>
-      <div class="hours"><b class="time">{{ me.worked_hours.toFixed(1) }}</b><span v-if="me.monthly_cap"> / {{ me.monthly_cap }}</span> 小時</div>
-      <div v-if="me.monthly_cap" class="meter" role="meter" aria-label="本月工時" :aria-valuenow="Math.min(me.worked_hours, me.monthly_cap)" :aria-valuemax="me.monthly_cap">
-        <span v-for="n in 40" :key="n" :class="{ filled: n <= Math.round(used * 40), full: used >= 1 }"></span>
+      <div class="allowance">
+        <div class="hours">
+          <span v-if="!budget">已配對 <b>{{ durationLabel(me.worked_seconds) }}</b></span>
+          <span v-else-if="budget.remaining">剩餘 <b>{{ durationLabel(budget.remaining) }}</b></span>
+          <b v-else class="warn">已達上限</b>
+          <small>{{ budget ? `上限 ${me.monthly_cap} 小時` : '未設上限' }}</small>
+        </div>
+        <div v-if="budget" class="meter" role="meter" aria-label="本月已計入上限的工時"
+          :aria-valuenow="Math.min(me.monthly_cap, budget.total / 3600)" :aria-valuemax="me.monthly_cap"
+          :aria-valuetext="`已用 ${durationLabel(budget.total)}，上限 ${me.monthly_cap} 小時`">
+          <span class="reserved" :style="{ transform: `scaleX(${budget.used})` }"></span>
+          <span class="paired" :style="{ transform: `scaleX(${budget.paired})` }"></span>
+        </div>
+        <div v-if="budget || me.open_seconds" class="spread">
+          <span v-if="budget" class="good">已配對 {{ durationLabel(me.worked_seconds) }}</span>
+          <span v-if="me.open_seconds" class="accent">未簽退 {{ durationLabel(me.open_seconds) }}</span>
+        </div>
       </div>
-      <p class="hint"><span v-if="used >= 1" class="warn">已達上限，暫不簽到。</span>合計所有計畫的配對工時，以人事系統為準。</p>
-      <p v-if="me.open_seconds && me.monthly_cap" class="hint">另有約 {{ Math.floor(me.open_seconds / 60) }} 分鐘未簽退，檢查上限時會先計入。</p>
+      <p class="hint">
+        <span v-if="budget && !budget.remaining" class="warn">暫不簽到。</span>
+        {{ budget && me.open_seconds ? '含今日未簽退時間，' : '合計所有計畫的配對工時，' }}以人事系統為準。
+      </p>
       <div class="rule stack tight">
         <div class="spread">
           <h2>手動打卡</h2>
@@ -325,22 +358,38 @@ async function toggleSkip(job) {
 .hero {
   grid-area: dial; align-self: stretch; display: grid;
   grid-template-columns: minmax(0, .98fr) minmax(0, 1fr);
-  grid-template-rows: 1fr auto; column-gap: 6%;
+  grid-template-rows: 1fr auto auto; column-gap: 6%;
   padding: var(--pad) calc(var(--pad) + 6px) var(--pad) var(--pad);
   align-items: center;
 }
-.hero .dial { grid-row: 1 / 3; width: 100%; max-width: 315px; justify-self: center; }
+.hero .dial { grid-row: 1 / -1; width: 100%; max-width: 315px; justify-self: center; }
 .hero .dial::before, .hero .dial::after { mask-image: linear-gradient(90deg, black 60%, transparent); }
 .clip { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
 .current { position: relative; min-width: 0; }
-.current h2 { margin: 14px 0 10px; font-size: clamp(1.75rem, 3vw, 2.375rem); letter-spacing: .02em; }
-.current:has(.open-plans) h2 { margin-bottom: 0; }
-.open-plans { margin-bottom: 4px; }
-.open-plans summary { font-weight: 600; gap: 5px; }
-.open-plans ul { margin-block: 6px 12px; font-size: .875rem; }
+.automation {
+  border-radius: 8px; padding: 4px 9px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.current h2 { margin: 12px 0 10px; font-size: clamp(1.75rem, 3vw, 2.375rem); letter-spacing: .02em; }
+.current:has(.plan-toggle) h2 { margin-bottom: 0; }
+.plan-toggle {
+  max-width: calc(100% + 6px); margin: 0 0 4px -6px; padding: 5px 6px; gap: 5px;
+  text-align: left; white-space: normal;
+}
+.plan-toggle:focus-visible { outline-offset: -2px; }
+.plan-toggle[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+.open-plans { position: relative; margin-top: 14px; }
+.open-plans ul { margin-top: 6px; font-size: .875rem; }
 .open-plans li { border-left: 2px solid var(--arc); padding-left: 8px; }
 .open-plans li + li { margin-top: 6px; }
-.inspect { margin: 0 0 -6px -8px; }
+@media (prefers-reduced-motion: no-preference) {
+  .open-plans {
+    transition: opacity var(--press);
+    @starting-style { opacity: 0; }
+  }
+}
+.inspect { margin: 5px 0 -6px -8px; }
 .last { color: var(--muted); font-size: .9375rem; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .last-result { display: flex; gap: 7px; align-items: center; }
 .last .time { color: var(--ink); }
@@ -353,23 +402,28 @@ async function toggleSkip(job) {
   border-top: 1px dashed color-mix(in srgb, var(--muted) 45%, transparent);
   display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
 }
-.next-main { font-size: 1rem; font-weight: 600; }
+.next-main { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 1rem; font-weight: 600; }
 .next-main .time { font-size: 1.5rem; color: var(--violet); }
 .next .hint { margin-top: 4px; }
 .next-plan { flex-basis: 100%; font-size: .875rem; color: var(--violet); }
 .alerts { grid-area: alerts; }
 .month { grid-area: month; gap: 12px; align-self: stretch; align-content: space-between; }
 .month > .spread { margin: -8px -9px -8px 0; }
-.hours { color: var(--muted); line-height: 1.2; }
-.hours .time { font-size: 2.25rem; color: var(--ink); letter-spacing: -.045em; margin-right: 3px; }
-.meter { display: flex; height: 14px; gap: 3px; }
-.meter span { flex: 1; border-radius: 2px; background: var(--track); }
-.meter span.filled { background: var(--green); }
-.meter span.filled.full { background: var(--amber); }
+.hours { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; }
+.hours b { font-size: 1.5rem; line-height: 1.35; }
+.allowance { font-size: .875rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.allowance .spread { margin-top: 8px; gap: 4px 8px; }
+.meter {
+  position: relative; margin-top: 13px; height: 14px; background: var(--track);
+  mask-image: repeating-linear-gradient(90deg, black 0 calc(2.5% - 2px), transparent calc(2.5% - 2px) 2.5%);
+}
+.meter span { position: absolute; inset: 0; transform-origin: left; }
+.reserved { background: var(--arc); }
+.paired { background: var(--green); }
 .month .rule { margin-top: 7px; }
 .punch button { flex: 1; }
-.punch button:first-child .icon { color: var(--green); }
-.punch button:last-child .icon { color: var(--violet); }
+.punch button:first-child { background: var(--leaf); color: var(--green); }
+.punch button:last-child { background: var(--lavender); color: var(--violet); }
 .agenda { grid-area: agenda; }
 .agenda > .spread, .recent > .spread { margin-block: -8px 10px; }
 .agenda-day { display: grid; grid-template-columns: 130px minmax(0, 1fr); padding: 10px 0; border-top: 1px solid var(--hair); }
@@ -400,9 +454,14 @@ async function toggleSkip(job) {
   .hero { column-gap: 3%; grid-template-columns: minmax(0, .85fr) minmax(0, 1fr); }
   .agenda-day { grid-template-columns: 110px minmax(0, 1fr); }
 }
+@media (min-width: 621px) and (max-width: 1090px) {
+  .next-main { font-size: .9375rem; gap: 5px; }
+  .next-main .time { font-size: 1.25rem; }
+  .shortcut { padding-inline: 4px; }
+}
 @media (max-width: 960px) {
-  .overview, .overview:has(.alerts) { grid-template-columns: minmax(0, 1fr); grid-template-areas: "dial" "alerts" "agenda" "month" "recent"; }
-  .overview:not(:has(.alerts)) { grid-template-areas: "dial" "agenda" "month" "recent"; }
+  .overview, .overview:has(.alerts) { grid-template-columns: minmax(0, 1fr); grid-template-areas: "dial" "alerts" "month" "agenda" "recent"; }
+  .overview:not(:has(.alerts)) { grid-template-areas: "dial" "month" "agenda" "recent"; }
   .hero { grid-template-columns: minmax(0, .9fr) minmax(0, 1fr); column-gap: 6%; }
   .hero .dial { max-width: 260px; }
   .current h2 { font-size: 2rem; }
@@ -425,15 +484,20 @@ async function toggleSkip(job) {
 @media (max-width: 620px) {
   .hero { grid-template-columns: 47% minmax(0, 1fr); column-gap: 5%; padding: var(--pad); }
   .hero .dial { grid-row: auto; width: 108%; }
-  .next { grid-column: 1 / -1; padding: 13px 0 0; margin-top: 18px; }
+  .open-plans, .next { grid-column: 1 / -1; }
+  .next { padding: 13px 0 0; margin-top: 18px; }
   .shortcut { padding-inline: 6px; }
   .current h2 { font-size: clamp(1.375rem, 6.6vw, 1.75rem); margin: 7px 0 6px; }
-  .last, .current .hint, .current .status, .open-plans summary { font-size: .8125rem; }
+  .last, .current .hint, .current .status, .plan-toggle { font-size: .8125rem; }
   .last { display: grid; grid-template-columns: minmax(0, 1fr); }
   .agenda-day li { padding-left: 20px; }
   .current .status { gap: 4px; }
+  .automation { padding-inline: 5px; }
+  .month { gap: 9px; }
+  .month .rule { margin-top: 3px; padding-top: 7px; gap: 5px; }
+  .hours b { font-size: 1.375rem; }
   .next-main .time { font-size: 1.25rem; }
-  .next-main { font-size: .9375rem; }
+  .next-main { gap: 6px; font-size: .9375rem; }
 }
 @media (max-width: 370px) {
   .agenda-day li { gap: 9px; font-size: .875rem; flex-wrap: wrap; padding-left: 0; }
@@ -444,10 +508,11 @@ async function toggleSkip(job) {
   .agenda-day li .compact { padding-inline: 9px; }
   .restore-note { flex-basis: 100%; max-width: none; padding-bottom: 8px; }
   .current h2 { font-size: 1.25rem; margin-top: 4px; }
-  .open-plans { margin: -2px 0 0; }
+  .plan-toggle { margin-bottom: 0; }
   .last { row-gap: 2px; }
   .next { padding-top: 9px; margin-top: 10px; gap: 4px; }
   .current .status { white-space: normal; }
+  .automation { font-size: .8125rem; padding-inline: 3px; }
   .dash-title button { padding-inline: 9px; }
 }
 </style>

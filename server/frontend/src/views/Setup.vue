@@ -31,7 +31,7 @@ function proceed() {
         <span><Icon v-if="i < step" name="check" :size="16" /><template v-else>{{ i + 1 }}</template></span>{{ name }}
       </li>
     </ol>
-    <div class="surface pad stack">
+    <div :key="step" class="surface pad stack">
       <Portal v-if="step === 0" setup />
       <template v-else-if="step === 1">
         <div class="spread"><h2>加入班次</h2><a href="#setup">更改預設計畫</a></div>
@@ -56,6 +56,10 @@ function proceed() {
 .steps [aria-current] { color: var(--ink); font-weight: 700; }
 .steps [aria-current] span { background: var(--lime); color: #182507; border-color: #8dbd40; }
 .steps li.passed { color: var(--green); }
+.steps li.passed::after { background: var(--green); }
+@media (prefers-reduced-motion: no-preference) {
+  .steps span, .steps li::after { transition: background-color var(--settle); }
+}
 @media (max-width: 450px) {
   .steps, .steps li { gap: 6px; }
   .steps li { font-size: .875rem; }

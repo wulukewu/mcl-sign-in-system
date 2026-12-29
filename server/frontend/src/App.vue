@@ -80,15 +80,17 @@ async function logout(useInvite = false) {
 <template>
   <header class="mast">
     <div class="wrap mast-inner">
-      <a href="#home" class="brand"><img src="/icon.svg" alt="" width="33" height="33" />工讀打卡</a>
-      <nav v-if="store.me && !invite && page !== 'setup'" class="main-nav" aria-label="主選單">
+      <a href="#home" class="brand"><img src="/icon.svg?v=2" alt="" width="37" height="37" />工讀打卡</a>
+      <nav v-if="store.me && !invite && page !== 'setup'" class="main-nav" aria-label="主選單"
+        :style="{ '--count': tabs.length, '--active': tabs.indexOf(page) }">
         <a v-for="key in tabs" :key="key" :href="`#${key}`" :aria-current="page === key ? 'page' : undefined">
           <Icon :name="key" />{{ pages[key][0] }}
         </a>
       </nav>
       <div class="account">
-        <button class="square bare" :aria-label="toggleLabel" :title="toggleLabel" @click="theme = theme === 'dark' ? 'light' : 'dark'">
-          <Icon :name="theme === 'dark' ? 'sun' : 'moon'" :size="21" />
+        <button class="square bare theme-switch" :aria-label="toggleLabel" :title="toggleLabel" @click="theme = theme === 'dark' ? 'light' : 'dark'">
+          <Icon name="sun" :size="21" :class="{ hidden: theme === 'light' }" />
+          <Icon name="moon" :size="21" :class="{ hidden: theme === 'dark' }" />
         </button>
         <template v-if="store.me">
           <a v-if="!invite" class="profile" href="#settings/password" :aria-label="`${store.me.username} 的帳號設定`" :title="store.me.username">
@@ -125,9 +127,11 @@ async function logout(useInvite = false) {
     </template>
   </main>
   <div class="toast" role="status">
-    <p v-if="store.toast" :class="store.toast.bad ? 'bad' : 'good'">
-      <Icon :name="store.toast.bad ? 'alert' : 'check'" />{{ store.toast.text }}
-    </p>
+    <Transition v-if="store.me" name="feedback">
+      <p v-if="store.toast" :class="store.toast.bad ? 'bad' : 'good'">
+        <Icon :name="store.toast.bad ? 'alert' : 'check'" />{{ store.toast.text }}
+      </p>
+    </Transition>
   </div>
   <Modal v-if="store.confirm" confirm :title="store.confirm.title" @close="decide(false)">
     <p>{{ store.confirm.message }}</p>

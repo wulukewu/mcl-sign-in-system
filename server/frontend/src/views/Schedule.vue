@@ -1,10 +1,11 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { change, confirmAction, dayOf, minutes, refresh, store, WEEKDAYS, weekday } from '../store'
+import { change, confirmAction, dayOf, durationLabel, minutes, refresh, store, WEEKDAYS, weekday } from '../store'
 import { previewRule, projectRows, ruleLabel, savedRule } from '../projects'
 import { useTask } from '../useTask'
 import Modal from '../components/Modal.vue'
 import ShiftForm from '../components/ShiftForm.vue'
+import ShiftRail from '../components/ShiftRail.vue'
 import LeaveDialog from '../components/LeaveDialog.vue'
 
 defineProps({ section: String })
@@ -21,6 +22,7 @@ const shifts = computed(() => {
 })
 const needsReview = computed(() => shifts.value.filter(s => s.issue).length)
 const weekly = computed(() => shifts.value.filter(s => s.weekday !== null))
+const weeklyMinutes = computed(() => weekly.value.reduce((sum, s) => sum + minutes(s.end) - minutes(s.start), 0))
 const singles = computed(() => shifts.value.filter(s => s.date))
 const days = computed(() => WEEKDAYS.map((name, index) => ({ name, shifts: weekly.value.filter(s => s.weekday === index) })))
 const title = { new: '新增班次', edit: '修改班次', bulk: '整批調整班次' }
@@ -28,9 +30,6 @@ const dialog = ref('')
 const saving = ref(false)
 const editing = ref(null)
 const { run, busy, error } = useTask()
-const chartRange = shift => ({
-  left: `${minutes(shift.start) / 14.4}%`, width: `${(minutes(shift.end) - minutes(shift.start)) / 14.4}%`,
-})
 function open(type, shift = null) {
   editing.value = shift
   dialog.value = type
@@ -68,7 +67,10 @@ async function remove(row, off = false) {
   </div>
   <div class="cols">
     <section class="surface pad weekly">
-      <h2>每週固定</h2>
+      <div class="spread">
+        <h2>每週固定</h2>
+        <span v-if="weekly.length" class="weekly-total">{{ weekly.length }} 班 · {{ durationLabel(weeklyMinutes * 60) }}</span>
+      </div>
       <template v-if="weekly.length">
         <div class="shift-line scale" aria-hidden="true">
           <div class="time">
@@ -79,7 +81,7 @@ async function remove(row, off = false) {
           <h3 :class="{ good: index === weekday(store.me.today) }">{{ day.name }}</h3>
           <ul v-if="day.shifts.length">
             <li v-for="s in day.shifts" :key="s.id" class="shift-line">
-              <div class="rail" aria-hidden="true"><i :style="chartRange(s)"></i></div>
+              <ShiftRail :start="s.start" :end="s.end" />
               <span class="time">{{ s.start }}–{{ s.end }}</span>
               <div class="actions">
                 <button class="bare square" :aria-label="`修改${day.name} ${s.start}`" @click="open('edit', s)"><Icon name="edit" /></button>
@@ -144,7 +146,8 @@ async function remove(row, off = false) {
 </template>
 
 <style scoped>
-.weekly > h2 { margin-bottom: 18px; }
+.weekly > .spread { margin-bottom: 18px; }
+.weekly-total { color: var(--violet); font-size: .875rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .weekday { display: grid; grid-template-columns: 58px minmax(0, 1fr); align-items: center; padding: 12px 0; min-height: 68px; border-top: 1px solid var(--hair); }
 .weekday:last-child { padding-bottom: 0; }
 .weekday h3 { font-size: .9375rem; align-self: start; line-height: 44px; }
@@ -156,14 +159,7 @@ async function remove(row, off = false) {
 .shift-work .tag { color: var(--muted); }
 .shift-work .fixed { background: var(--lavender); color: var(--violet); }
 .shift-work p { margin-top: 2px; }
-.rail {
-  position: relative;
-  height: 20px;
-  border-radius: 4px;
-  background: repeating-linear-gradient(to right, var(--hair) 0 1px, transparent 1px 25%), var(--well);
-}
-.rail i { position: absolute; inset-block: 0; border-radius: 3px; background: var(--lavender); border: 1px solid var(--arc); border-left-width: 4px; }
-.weekday:has(.good) .rail i { background: var(--leaf); border-color: var(--green); }
+.weekday:has(.good) .shift-rail { --start-color: var(--green); --end-color: color-mix(in srgb, var(--green) 70%, var(--surface)); }
 .scale { margin-left: 58px; margin-bottom: 9px; color: var(--muted); font-size: .8125rem; }
 .scale div { display: flex; justify-content: space-between; margin-inline: -7px; }
 .special li { display: flex; gap: 6px; align-items: center; border-top: 1px solid var(--hair); padding-block: 14px; font-size: .9375rem; }
@@ -172,7 +168,8 @@ async function remove(row, off = false) {
 @media (max-width: 610px) {
   .shift-line { grid-template-columns: minmax(0, 1fr) 92px; gap: 0 6px; font-size: .875rem; }
   .weekday { grid-template-columns: 46px minmax(0, 1fr); min-height: 58px; padding-block: 6px 12px; }
-  .scale, .rail { display: none; }
+  .scale { display: none; }
+  .shift-rail { grid-area: 2 / 1 / 3 / -1; margin-block: 1px 9px; }
 }
 @media (max-width: 470px) {
   .schedule-actions { gap: 6px; }

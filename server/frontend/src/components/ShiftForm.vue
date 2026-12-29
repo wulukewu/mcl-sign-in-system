@@ -3,6 +3,7 @@ import { computed, reactive, ref, useId, watch } from 'vue'
 import { api, clock, dayOf, minutes, onLeave, refresh, store, toast, WEEKDAYS, weekday } from '../store'
 import { previewRule, projectRows, ruleLabel, savedRule } from '../projects'
 import { useTask } from '../useTask'
+import ShiftRail from './ShiftRail.vue'
 
 const props = defineProps({ shift: Object, bulk: Boolean, setup: Boolean })
 const emit = defineEmits(['saved', 'cancel', 'busy'])
@@ -178,19 +179,20 @@ function save() {
 
 <template>
   <form class="stack shift-form" :aria-busy="busy" @submit.prevent="save">
-    <fieldset :disabled="busy" class="stack">
+    <!-- 儲存時鎖住輸入，但保留表單和長清單的鍵盤捲動。 -->
+    <fieldset class="stack" aria-label="班次設定" :tabindex="busy && !setup ? 0 : undefined">
       <template v-if="bulk">
         <fieldset :aria-describedby="error && field === 'shifts' ? id : undefined">
           <legend class="sr-only">要調整的班次</legend>
           <div class="spread">
             <b aria-live="polite">已選 {{ selected.length }} / {{ shifts.length }} 班</b>
-            <button type="button" class="bare accent" @click="form.ids = selected.length === shifts.length ? [] : shifts.map(s => s.id)">
+            <button type="button" class="bare accent" :disabled="busy" @click="form.ids = selected.length === shifts.length ? [] : shifts.map(s => s.id)">
               {{ selected.length === shifts.length ? '全部取消' : '全選' }}
             </button>
           </div>
-          <div class="shift-options">
+          <div class="shift-options" :tabindex="busy ? 0 : undefined">
             <label v-for="s in shifts" :key="s.id" class="check">
-              <input v-model="form.ids" type="checkbox" :value="s.id" />
+              <input v-model="form.ids" type="checkbox" :disabled="busy" :value="s.id" />
               <span class="grow">
                 <span class="spread">{{ label(s) }} <span class="time">{{ s.start }}–{{ s.end }}</span></span>
                 <small>{{ s.project || `沿用：${inherited}` }}</small>
@@ -200,16 +202,16 @@ function save() {
           </div>
         </fieldset>
         <div class="seg" role="group" aria-label="調整時間">
-          <button type="button" :aria-pressed="!form.changeTime" @click="form.changeTime = false">保留各班時間</button>
-          <button type="button" :aria-pressed="form.changeTime" @click="form.changeTime = true">統一時間</button>
+          <button type="button" :disabled="busy" :aria-pressed="!form.changeTime" @click="form.changeTime = false">保留各班時間</button>
+          <button type="button" :disabled="busy" :aria-pressed="form.changeTime" @click="form.changeTime = true">統一時間</button>
         </div>
       </template>
       <template v-else>
         <div class="seg" role="group" aria-label="班次類型">
-          <button type="button" :aria-pressed="form.kind === 'weekly'" @click="form.kind = 'weekly'">每週固定</button>
-          <button type="button" :aria-pressed="form.kind === 'once'" @click="form.kind = 'once'">單次</button>
+          <button type="button" :disabled="busy" :aria-pressed="form.kind === 'weekly'" @click="form.kind = 'weekly'">每週固定</button>
+          <button type="button" :disabled="busy" :aria-pressed="form.kind === 'once'" @click="form.kind = 'once'">單次</button>
         </div>
-        <fieldset v-if="form.kind === 'weekly'" :aria-describedby="error && field === 'days' ? id : undefined">
+        <fieldset v-if="form.kind === 'weekly'" :disabled="busy" :aria-describedby="error && field === 'days' ? id : undefined">
           <legend>{{ shift ? '星期' : '星期（可複選）' }}</legend>
           <div class="days">
             <button v-for="(name, i) in WEEKDAYS" :key="i" type="button" class="pick"
@@ -218,9 +220,9 @@ function save() {
             </button>
           </div>
         </fieldset>
-        <label v-else>日期<input v-model="form.date" required type="date" :min="store.me.today" /></label>
+        <label v-else>日期<input v-model="form.date" :disabled="busy" required type="date" :min="store.me.today" /></label>
       </template>
-      <div v-if="form.changeTime" class="stack tight">
+      <fieldset v-if="form.changeTime" class="stack tight" :disabled="busy">
         <div class="pair">
           <label>簽到時間<input v-model="form.start" type="time" required
             :aria-invalid="!!timeIssue || (!!error && field === 'time')" :aria-describedby="timeIssue ? `${id}-time` : error && field === 'time' ? id : undefined" /></label>
@@ -228,6 +230,7 @@ function save() {
             :aria-invalid="!!timeIssue || (!!error && field === 'time')"
             :aria-describedby="timeIssue ? `${id}-time` : error && field === 'time' ? id : undefined" /></label>
         </div>
+        <ShiftRail preview :start="form.start" :end="end" />
         <div class="spread">
           <label :for="`${id}-hours`">每班時數（小時）</label>
           <small :id="`${id}-span`" aria-live="polite">
@@ -249,13 +252,13 @@ function save() {
         <p v-if="timeIssue" :id="`${id}-time`" class="error" role="alert">{{ timeIssue }}</p>
         <p v-else-if="!bulk && form.kind === 'once' && onLeave(form.date)" class="warn" role="status">這天已請假，取消請假後才會安排新的打卡。</p>
         <p v-else-if="!bulk && !shift && form.kind === 'weekly' && form.days.includes(weekday(store.me.today)) && form.start <= clock(store.now)" class="hint" role="status">今天的簽到時間已過，這個星期幾會從下週開始打卡。</p>
-      </div>
+      </fieldset>
       <fieldset class="stack tight" :aria-describedby="error && field === 'project' ? id : undefined">
         <legend>計畫</legend>
         <div class="seg">
-          <button v-if="bulk" type="button" :aria-pressed="form.projectMode === 'keep'" @click="form.projectMode = 'keep'">保留各班</button>
-          <button type="button" :aria-pressed="form.projectMode === 'inherit'" @click="form.projectMode = 'inherit'">沿用設定</button>
-          <button type="button" :aria-pressed="form.projectMode === 'fixed'" @click="form.projectMode = 'fixed'">固定計畫</button>
+          <button v-if="bulk" type="button" :disabled="busy" :aria-pressed="form.projectMode === 'keep'" @click="form.projectMode = 'keep'">保留各班</button>
+          <button type="button" :disabled="busy" :aria-pressed="form.projectMode === 'inherit'" @click="form.projectMode = 'inherit'">沿用設定</button>
+          <button type="button" :disabled="busy" :aria-pressed="form.projectMode === 'fixed'" @click="form.projectMode = 'fixed'">固定計畫</button>
         </div>
         <template v-if="form.projectMode === 'inherit'">
           <p class="hint">{{ inherited }}</p>
@@ -264,11 +267,11 @@ function save() {
           </div>
         </template>
         <template v-if="form.projectMode === 'fixed'">
-          <div v-if="choices.length" class="shift-options" role="radiogroup" aria-label="固定計畫全名"
+          <div v-if="choices.length" class="shift-options" role="radiogroup" aria-label="固定計畫全名" tabindex="0"
             :aria-invalid="!!error && field === 'project'" :aria-describedby="error && field === 'project' ? id : undefined">
             <label v-for="(option, index) in choices" :key="`${index}:${option.name}`" class="check">
               <input type="radio" :name="`${id}-project`" :checked="chosen?.name === option.name"
-                :disabled="option.duplicate || option.tooLong" @change="form.project = option.name" />
+                :disabled="busy || option.duplicate || option.tooLong" @change="form.project = option.name" />
               <span class="grow">
                 {{ option.name }}
                 <small v-if="option.duplicate" class="warn">同名計畫，無法區分</small>
@@ -284,7 +287,7 @@ function save() {
           </div>
         </template>
       </fieldset>
-      <fieldset class="stack tight">
+      <fieldset class="stack tight" :disabled="busy">
         <legend>工作內容</legend>
         <div class="seg">
           <button v-if="bulk" type="button" :aria-pressed="form.contentMode === 'keep'" @click="form.contentMode = 'keep'">保留各班</button>
@@ -304,6 +307,7 @@ function save() {
       <p v-if="error" :id="id" ref="errorBox" tabindex="-1" class="error" role="alert">{{ error }}</p>
     </fieldset>
     <div class="actions end">
+      <span v-if="form.changeTime && form.start && end && duration > 0" class="shift-range time">{{ form.start }}–{{ end }}</span>
       <button v-if="!setup" type="button" :disabled="busy" @click="emit('cancel')">取消</button>
       <button class="primary" :disabled="busy || !!timeIssue" :aria-describedby="timeIssue ? `${id}-time` : undefined">
         {{ busy ? '儲存中…' : bulk ? `套用至 ${selected.length} 班` : shift ? '儲存修改' : '加入排班' }}
@@ -318,9 +322,17 @@ function save() {
 dialog .shift-form > fieldset {
   max-height: max(160px, 100dvh - 170px - 2 * var(--pad));
   overflow-y: auto;
-  padding: 6px;
+  scroll-padding-block: 8px 24px;
+  padding: 6px 6px 18px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--control) transparent;
+  /* 內容到底時，以跟著內容移動的底色蓋掉捲動陰影。 */
+  background:
+    linear-gradient(var(--surface), var(--surface)) bottom / 100% 18px no-repeat local,
+    radial-gradient(ellipse at bottom, var(--lavender), transparent 70%) bottom / 100% 14px no-repeat scroll;
 }
 dialog .shift-form > .end { padding-top: 10px; border-top: 1px solid var(--hair); }
+.shift-range { margin-right: auto; color: var(--violet); font-size: .9375rem; font-weight: 700; white-space: nowrap; }
 .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
 .days button { min-width: 44px; padding-inline: 0; position: relative; }
 .days .icon { position: absolute; right: 1px; top: 1px; }
@@ -352,6 +364,7 @@ dialog .shift-form > .end { padding-top: 10px; border-top: 1px solid var(--hair)
   .shift-form input[type="time"] { padding-inline: 5px; }
 }
 @media (max-width: 370px) {
+  .shift-range { font-size: .8125rem; }
   .hour-row { gap: 4px; }
   .hour-row button span { display: none; }
   .hour-row input { appearance: textfield; }

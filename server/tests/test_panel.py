@@ -102,10 +102,12 @@ def test_shift_hours_and_clock_edits_save_the_same_minutes(panel):
         expect(end).to_have_value("12:30")
         start.fill("09:15")
         expect(end).to_have_value("12:45")
+        expect(dialog.get_by_text("09:15–12:45", exact=True)).to_be_visible()
         button("加入排班").click()
         expect(dialog).to_have_count(0)
         page.reload()
         expect(page.get_by_text("09:15–12:45", exact=True)).to_have_count(2)
+        expect(page.get_by_text("2 班 · 7 小時", exact=True)).to_be_visible()
 
         button("整批調整").click()
         button("統一時間").click()
@@ -124,4 +126,5 @@ def test_shift_hours_and_clock_edits_save_the_same_minutes(panel):
         expect(dialog).to_have_count(0)
         page.reload()
         expect(page.get_by_text("20:30–21:50", exact=True)).to_have_count(2)
+        expect(page.get_by_text("2 班 · 2 小時 40 分", exact=True)).to_be_visible()
         browser.close()

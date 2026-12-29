@@ -36,7 +36,7 @@ function update() {
         <template v-if="issues[key]"><Icon name="alert" class="warn" /><span class="sr-only">需要處理</span></template>
       </a>
     </nav>
-    <div class="surface pad">
+    <div :key="selected" class="surface pad">
       <Portal v-if="selected === 'portal'" />
       <Notifications v-else-if="selected === 'notify'" />
       <section v-else-if="selected === 'work'" class="stack">
@@ -66,6 +66,9 @@ function update() {
 }
 .sections a[aria-current] { color: var(--violet); background: var(--lavender); border-color: currentColor; }
 .sections .warn { margin-left: auto; }
+@media (prefers-reduced-motion: no-preference) {
+  .sections a { transition: background-color var(--press); }
+}
 @media (max-width: 740px) {
   .settings { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .sections { display: grid; grid-template-columns: 1.2fr 1fr .8fr 1fr; gap: 3px; }

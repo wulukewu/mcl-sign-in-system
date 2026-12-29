@@ -47,7 +47,7 @@ defineProps({ name: String, size: { type: Number, default: 19 } })
 </script>
 
 <template>
-  <svg aria-hidden="true" class="icon" :width="size" :height="size" viewBox="0 0 24 24" fill="none"
+  <svg aria-hidden="true" class="icon" :class="{ arrow: name === 'right' }" :width="size" :height="size" viewBox="0 0 24 24" fill="none"
     stroke="currentColor" :stroke-width="name === 'more' ? 3.5 : 1.8" stroke-linecap="round" stroke-linejoin="round">
     <path :d="paths[name]" />
   </svg>

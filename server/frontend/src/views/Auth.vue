@@ -2,6 +2,7 @@
 import { nextTick, reactive, ref } from 'vue'
 import { api, refresh, store } from '../store'
 import { useTask } from '../useTask'
+import Campus from '../components/Campus.vue'
 import Dial from '../components/Dial.vue'
 
 const emit = defineEmits(['enter'])
@@ -44,12 +45,14 @@ function switchMode() {
 <template>
   <div class="auth surface">
     <div class="poster instrument">
+      <Campus />
       <Dial local />
     </div>
     <form class="stack" :aria-busy="busy" @submit.prevent="submit">
       <h1>{{ resetting ? '設定新面板密碼' : joining ? '建立面板帳號' : '登入工讀打卡' }}</h1>
       <p v-if="resetting" class="hint">請為 {{ form.username }} 設定自己的密碼，完成後臨時密碼立即失效。</p>
-      <p v-else class="hint">{{ joining ? '這是中央大學工讀生的自架面板。請自訂一組面板帳密，註冊後再連結學校 Portal。' : '請用受邀註冊的面板帳密登入。學校 Portal 帳密只在登入後設定。' }}</p>
+      <p v-else-if="joining" class="hint">這是中央大學工讀生的自架面板。請自訂一組面板帳密，註冊後再連結學校 Portal。</p>
+      <p v-else class="hint">請用受邀註冊的面板帳密登入。<br>學校 Portal 帳密在登入後另行設定。</p>
       <p v-if="store.expired" class="warn" role="alert">登入已失效，請重新登入。</p>
       <label v-if="joining">邀請碼<input v-model.trim="form.invite" required autocomplete="off" autocapitalize="none" /></label>
       <label v-show="!resetting">面板帳號
@@ -77,21 +80,38 @@ function switchMode() {
 </template>
 
 <style>
-.auth { width: min(100%, 912px); display: grid; grid-template-columns: 1fr 1fr; overflow: hidden; }
+.auth {
+  width: min(100%, 912px); display: grid; grid-template-columns: 1fr 1fr; overflow: hidden;
+  mask: radial-gradient(circle at 50% 0, transparent 8px, #000 9px) top / 100% 51% no-repeat,
+    radial-gradient(circle at 50% 100%, transparent 8px, #000 9px) bottom / 100% 51% no-repeat;
+}
 .auth form { padding: clamp(24px, 5vw, 60px); align-self: center; }
-.auth h1 { margin-bottom: 12px; }
+.auth h1 { margin-bottom: -6px; }
 .auth .primary { margin-top: 6px; min-height: 50px; }
-.poster { display: grid; place-items: center; border-right: 1px dashed var(--hair); }
-.poster .dial { width: 78%; }
+.poster {
+  display: grid; place-items: center; border-right: 1px dashed var(--control);
+  padding-bottom: 15%;
+  background:
+    radial-gradient(ellipse at 40% 100%, var(--leaf), transparent 54%),
+    radial-gradient(ellipse at 54% 50%, var(--lavender) 30%, transparent 78%),
+    linear-gradient(var(--surface), var(--raised));
+}
+.poster .dial { width: 76%; }
 @media (max-width: 700px) {
-  .auth { max-width: 460px; grid-template-columns: minmax(0, 1fr); }
+  .auth {
+    --strip: 146px;
+    max-width: 460px;
+    grid-template-columns: minmax(0, 1fr);
+    mask: radial-gradient(circle at 0 var(--strip), transparent 6px, #000 7px) left / 51% 100% no-repeat,
+      radial-gradient(circle at 100% var(--strip), transparent 6px, #000 7px) right / 51% 100% no-repeat;
+  }
   .auth form { gap: 13px; }
-  .poster { height: 126px; border: 0; border-bottom: 1px dashed var(--hair); }
-  .poster .dial { width: 192px; top: -30px; }
+  .poster { height: var(--strip); padding: 0; border: 0; border-bottom: 1px dashed var(--control); }
+  .poster .dial { width: calc(var(--strip) - 12px); }
   .auth h1 { margin-bottom: 0; }
 }
 @media (max-height: 700px) and (max-width: 700px) {
-  .poster { height: 68px; }
-  .poster .dial { top: -54px; width: 172px; }
+  .auth { --strip: 112px; }
+  .auth form { gap: 10px; padding-block: 16px; }
 }
 </style>

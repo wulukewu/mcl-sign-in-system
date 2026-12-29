@@ -34,6 +34,9 @@ export function decide(answer) {
 export function clearSession(expired = false) {
   version++
   sessionTag = null
+  // 回到登入頁要用裝置時間，不沿用上一個帳號的伺服器時間差。
+  offset = 0
+  tick()
   decide(false)
   Object.assign(store, {
     me: null, jobs: null, schedule: null, toast: null, ready: true,
@@ -165,6 +168,12 @@ export function clock(epoch, zone = store.me?.tz) {
   return formatters.get(zone).format(epoch * 1000)
 }
 export const minutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5))
+export function durationLabel(seconds) {
+  const h = Math.floor(seconds / 3600)
+  const m = Math.floor(seconds / 60) % 60
+  if (seconds > 0 && !h && !m) return '不到 1 分'
+  return [h || !m ? `${h} 小時` : '', m ? `${m} 分` : ''].filter(Boolean).join(' ')
+}
 export const weekday = iso => (new Date(`${iso}T00:00:00Z`).getUTCDay() + 6) % 7
 export const shortDate = iso => iso.slice(5).replace('-', '/')
 export const dayOf = iso => `${shortDate(iso)} ${WEEKDAYS[weekday(iso)]}`

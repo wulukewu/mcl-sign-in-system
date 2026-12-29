@@ -44,7 +44,9 @@ export function advice(job) {
     return [job.action === 'inspect' ? '未取得此計畫的狀態，請重新查詢。' : '無法確認測試結果，請重新測試登入。']
   }
   if (job.code === 'unverified') return ['可能已送出。請先查人事系統，勿重複打卡。']
-  if (job.status === 'capped') return ['這一班不打卡，請核對本月上限。', 'work']
+  if (job.status === 'capped') {
+    return [job.action === 'signin' ? '這次簽到未送出，請核對本月上限。' : '同班簽到受限，因此未自動簽退。', 'work']
+  }
   if (job.status === 'missed') return ['已超過補打時間，請到人事系統核對並補登。']
   const verify = punch ? '請核對人事系統，必要時補登。' : ''
   switch (job.code) {
