@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { api, change, confirmAction, refresh, store, toast } from '../store'
+import { api, change, confirmAction, refresh, store } from '../store'
+import { useSettings } from '../useSettings'
 import { useTask } from '../useTask'
 
 defineProps({ setup: Boolean })
@@ -9,9 +10,15 @@ const url = ref('')
 const code = ref('')
 const expires = ref(0)
 const tested = ref(false)
-const lead = ref(me.value.lead_minutes)
-const success = ref(Boolean(me.value.notify_success))
+const hookSaved = ref(false)
+const { dirty, field, saveSettings } = useSettings()
+const lead = field('lead_minutes')
+const success = field('notify_success')
 const { busy, error, run } = useTask()
+watch(url, value => {
+  tested.value = false
+  if (value) hookSaved.value = false
+})
 watch([() => me.value?.has_discord, () => me.value?.has_webhook], () => {
   if (me.value?.has_discord) code.value = ''
   tested.value = false
@@ -27,8 +34,8 @@ function saveHook() {
     await api('PUT', '/webhook', { url: url.value })
     url.value = ''
     tested.value = false
-    toast('已儲存 Webhook')
     await refresh()
+    hookSaved.value = true
   })
 }
 async function remove(bot) {
@@ -38,7 +45,9 @@ async function remove(bot) {
   }
 }
 function sendTest() {
+  if (url.value) return
   run(async () => {
+    hookSaved.value = false
     tested.value = false
     try {
       await api('POST', '/notify/test')
@@ -49,9 +58,7 @@ function sendTest() {
   })
 }
 function save() {
-  run(() => change('PUT', '/settings', {
-    lead_minutes: lead.value, notify_success: success.value,
-  }, '已儲存通知偏好'))
+  run(() => saveSettings('已儲存通知偏好'))
 }
 </script>
 
@@ -77,24 +84,26 @@ function save() {
         <h3>頻道通知</h3>
         <span v-if="me.has_webhook" class="status muted"><Icon name="lock" :size="15" />已設定</span>
       </div>
-      <label>Webhook 網址<input v-model.trim="url" type="password" required maxlength="300" autocomplete="off" :placeholder="me.has_webhook ? '輸入新網址以取代原設定' : '貼上 Discord Webhook 網址'" /></label>
+      <label>Webhook 網址<input v-model.trim="url" type="password" :disabled="busy" required maxlength="300" autocomplete="off" :placeholder="me.has_webhook ? '輸入新網址以取代原設定' : '貼上 Discord Webhook 網址'" /></label>
+      <small v-if="url" id="save-hook-first" role="status">請先儲存新網址，再送出測試通知。</small>
+      <small v-else-if="hookSaved && me.has_webhook" class="good" role="status">已儲存 Webhook</small>
       <div class="actions">
         <button :disabled="busy">{{ me.has_webhook ? '更新' : '儲存' }} Webhook</button>
         <button v-if="me.has_webhook" type="button" class="bare bad" :disabled="busy" @click="remove(false)">移除</button>
       </div>
     </form>
     <div v-if="me.has_webhook || me.has_discord" class="actions">
-      <button :disabled="busy" @click="sendTest"><Icon name="notify" />送出測試通知</button>
+      <button :disabled="busy || !!url" :aria-describedby="url ? 'save-hook-first' : undefined" @click="sendTest"><Icon name="notify" />送出測試通知</button>
       <span v-if="tested && !me.notify_error" class="status good" role="status"><Icon name="check" />測試通知已送出</span>
     </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <form class="rule stack tight" @submit.prevent="save">
       <label>提前通知（分鐘）
-        <input v-model.number="lead" type="number" min="0" max="120" required aria-describedby="lead-hint" />
+        <input v-model.number="lead" type="number" min="0" max="120" required :disabled="busy" aria-describedby="lead-hint" />
         <small id="lead-hint">填 0 不提前通知。未跳過就照常打卡。</small>
       </label>
-      <label class="check"><input v-model="success" type="checkbox" />打卡成功也通知我</label>
-      <div class="actions"><button :class="{ primary: !setup }" :disabled="busy">儲存通知偏好</button></div>
+      <label class="check"><input v-model="success" type="checkbox" :disabled="busy" />打卡成功也通知我</label>
+      <div class="actions"><button :class="{ primary: !setup }" :disabled="busy || !dirty">{{ dirty ? '儲存通知偏好' : '通知偏好已儲存' }}</button></div>
     </form>
   </section>
 </template>

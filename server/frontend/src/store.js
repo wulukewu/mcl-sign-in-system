@@ -6,6 +6,11 @@ export const store = reactive({
 })
 
 let version = 0
+let sessionTag = null
+const sessions = typeof BroadcastChannel === 'function' ? new BroadcastChannel('panel-session') : null
+if (sessions) sessions.onmessage = () => {
+  if (sessionTag) clearSession(true)
+}
 let offset = 0
 let timer
 
@@ -28,6 +33,7 @@ export function decide(answer) {
 
 export function clearSession(expired = false) {
   version++
+  sessionTag = null
   decide(false)
   Object.assign(store, {
     me: null, jobs: null, schedule: null, toast: null, ready: true,
@@ -36,7 +42,9 @@ export function clearSession(expired = false) {
 }
 
 export async function api(method, path, body) {
-  const session = store.me
+  const tag = sessionTag
+  const headers = { 'content-type': 'application/json' }
+  if (tag) headers['X-Panel-Session'] = tag
   let response, data
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 25000)
@@ -44,7 +52,7 @@ export async function api(method, path, body) {
     response = await fetch(`/api${path}`, {
       method,
       signal: controller.signal,
-      headers: { 'content-type': 'application/json' },
+      headers,
       body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
     })
     data = await response.json()
@@ -53,11 +61,17 @@ export async function api(method, path, body) {
   } finally {
     clearTimeout(timeout)
   }
+  if (tag !== sessionTag) throw new Error('此分頁的登入已變更。')
   if (!response.ok) {
-    if (response.status === 401 && session && session.id === store.me?.id) clearSession(true)
+    if (response.status === 401 && tag) clearSession(true)
     const error = new Error(data.detail || `伺服器錯誤（${response.status}）`)
     error.status = response.status
     throw error
+  }
+  const next = response.headers.get('X-Panel-Session')
+  if (next || path === '/logout') {
+    sessionTag = next
+    sessions?.postMessage('changed')
   }
   return data
 }
@@ -71,6 +85,15 @@ export async function refresh() {
   const request = ++version
   store.syncing = true
   try {
+    if (!sessionTag) {
+      const { tag } = await api('GET', '/session')
+      if (request !== version) return false
+      if (!tag) {
+        clearSession()
+        return false
+      }
+      sessionTag = tag
+    }
     const me = await api('GET', '/me')
     if (request !== version) return false
     if (store.me && store.me.id !== me.id) {

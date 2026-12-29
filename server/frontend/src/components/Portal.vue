@@ -38,7 +38,7 @@ function test() {
   })
 }
 async function remove() {
-  if (!await confirmAction('移除 Portal 登入資料？', '移除後無法打卡，包含已排定的簽退。', '確認移除', true)) return
+  if (!await confirmAction('移除 Portal 登入資料？', '移除後無法自動簽退。今天若有未簽退的紀錄，請自行到人事系統簽退，明天才能重新設定登入資料。', '確認移除', true)) return
   run(async () => {
     saved.value = false
     await change('DELETE', '/credentials', {}, '已移除登入資料')
@@ -59,11 +59,12 @@ async function remove() {
           {{ me.cred_error ? '需要更新' : me.cred_mode === 'cookies' ? '已存 Cookie' : me.cred_mode ? '已存密碼' : '尚未設定' }}
         </span>
       </div>
-      <button v-if="me.cred_mode" class="compact" :disabled="locked" :aria-expanded="editing"
+      <button v-if="me.cred_mode" class="compact" :class="{ primary: me.cred_error && !editing }" :disabled="locked" :aria-expanded="editing"
         aria-controls="portal-editor" @click="toggleEdit">{{ editing ? '取消更新' : '更新資料' }}</button>
     </div>
     <p v-if="me.cred_error && !locked && !loginFailed(latestCheck(me))" class="notice bad">{{ me.cred_error }}</p>
     <div v-show="!me.cred_mode || editing" id="portal-editor" class="stack">
+      <p v-if="me.open_projects?.length" class="notice warn">今天還有未簽退的計畫。簽退前只能更新原帳號的密碼或 OTP，不能更換帳號或 Cookie。</p>
       <div class="seg" role="group" aria-label="Portal 登入方式">
         <button :aria-pressed="cred.mode === 'password'" :disabled="busy" @click="cred.mode !== 'password' && clear(); cred.mode = 'password'">帳號密碼</button>
         <button :aria-pressed="cred.mode === 'cookies'" :disabled="busy" @click="cred.mode !== 'cookies' && clear(); cred.mode = 'cookies'">Cookie</button>

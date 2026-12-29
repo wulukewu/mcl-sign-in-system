@@ -55,6 +55,11 @@ def _digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def session_tag(token: str) -> str:
+    """分頁核對用的識別值，不是 Cookie，也不能用來登入。"""
+    return _digest("panel:" + token)
+
+
 def create_session(db: Database, user_id: int) -> str:
     token = secrets.token_urlsafe(32)
     db.run("DELETE FROM sessions WHERE expires_at < ?", now())

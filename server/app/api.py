@@ -31,9 +31,11 @@ Password = Annotated[str, Field(min_length=10, max_length=200)]
 
 def start_session(request: Request, response: Response, user_id: int) -> None:
     state = request.app.state
+    token = security.create_session(state.db, user_id)
+    response.headers["X-Panel-Session"] = security.session_tag(token)
     response.set_cookie(
         COOKIE,
-        security.create_session(state.db, user_id),
+        token,
         max_age=security.SESSION_DAYS * 86400,
         httponly=True,
         samesite="lax",
@@ -47,6 +49,7 @@ def start_session(request: Request, response: Response, user_id: int) -> None:
 class Login(BaseModel):
     username: str = Field(max_length=100)
     password: str = Field(max_length=200)
+    new: Password | None = None
 
 
 class Register(BaseModel):
@@ -67,6 +70,14 @@ def throttled(request: Request, *keys: str) -> tuple[security.Throttle, list[str
     return throttle, list(keys)
 
 
+@router.get("/session")
+async def session(request: Request):
+    token = request.cookies.get(COOKIE)
+    if not security.session_user(request.app.state.db, token):
+        return {"tag": None}
+    return {"tag": security.session_tag(token)}
+
+
 @router.post("/login")
 async def login(body: Login, request: Request, response: Response):
     # Keyed by account only: behind a tunnel every visitor can share one address.
@@ -77,6 +88,14 @@ async def login(body: Login, request: Request, response: Response):
         throttle.fail(keys[0])
         fail(401, "帳號或密碼不正確")
     throttle.clear(keys[0])
+    if user["reset_expires_at"] is not None:
+        if user["reset_expires_at"] <= now():
+            fail(401, "臨時密碼已過期，請聯絡管理員重新設定")
+        if body.new is None:
+            return {"change_required": True}
+        if body.new == body.password:
+            fail(422, "新密碼不能與臨時密碼相同")
+        db.update("users", user["id"], password_hash=security.hash_password(body.new), reset_expires_at=None)
     start_session(request, response, user["id"])
     return {"ok": True}
 
@@ -132,10 +151,11 @@ async def me(user: User, request: Request):
     fields = (
         "id", "username", "is_admin", "enabled", "project_mode", "project",
         "content", "monthly_cap", "cred_mode",
-        "cred_error", "lead_minutes", "notify_success", "discord_name", "notify_error",
+        "cred_error", "lead_minutes", "discord_name", "notify_error",
     )  # fmt: skip
     return {
         **{name: user[name] for name in fields},
+        "notify_success": bool(user["notify_success"]),
         "has_webhook": bool(user["webhook_blob"]),
         "has_discord": bool(user["discord_id"]),
         "bot_enabled": state.notifier.bot is not None,
@@ -144,6 +164,7 @@ async def me(user: User, request: Request):
         "project_preview": preview,
         "project_error": error,
         "open_projects": state.scheduler.open_projects(user["id"]),
+        "open_seconds": state.scheduler.open_seconds(user["id"]),
         "worked_by_project": breakdown,
         "worked_hours": round(worked / 3600, 1),
         "worked_seconds": worked,
@@ -158,7 +179,7 @@ async def me(user: User, request: Request):
 # -- settings -----------------------------------------------------------
 
 
-class Settings(BaseModel, extra="forbid"):
+class SettingValues(BaseModel, extra="forbid"):
     # Notification and work forms share an endpoint, but never need to write
     # each other's values. Empty project names are valid only for automatic rules.
     project_mode: ProjectMode | None = None
@@ -168,8 +189,16 @@ class Settings(BaseModel, extra="forbid"):
     lead_minutes: int | None = Field(None, ge=0, le=120)
     notify_success: bool | None = None
 
+
+class Settings(SettingValues):
+    expected: SettingValues | None = None
+
     def changes(self, user: dict) -> dict:
-        values = self.model_dump(exclude_unset=True)
+        values = self.model_dump(exclude_unset=True, exclude={"expected"})
+        if self.expected:
+            original = self.expected.model_dump(exclude_unset=True)
+            if any(user[key] != value for key, value in original.items()):
+                fail(409, "設定已在其他分頁或裝置變更，請重新整理後再核對")
         if not values or any(v is None for k, v in values.items() if k != "monthly_cap"):
             fail(422, "請填寫要更新的設定")
         if "content" in values:
@@ -217,7 +246,9 @@ class Webhook(BaseModel):
 
 @router.put("/settings")
 async def save_settings(body: Settings, user: User, request: Request):
-    request.app.state.db.update("users", user["id"], **body.changes(user))
+    state = request.app.state
+    with state.db.transaction(), state.scheduler.editing_rules(user):
+        state.db.update("users", user["id"], **body.changes(user))
     return {"ok": True}
 
 
@@ -245,6 +276,18 @@ async def save_credentials(body: Credentials, user: User, request: Request):
         if not parse_cookies(body.cookies):
             fail(422, "看不懂這段 cookie，格式應該是 key1=value1; key2=value2")
         value = {"mode": "cookies", "cookies": body.cookies}
+    if state.db.one("SELECT 1 FROM jobs WHERE user_id = ? AND status = 'running'", user["id"]):
+        fail(409, "有操作正在執行，請等結束後再更新登入資料")
+    if state.scheduler.has_open_signin(user["id"]):
+        # 僅密碼模式能比對原帳號。換 Cookie 或先刪除再新增都無法證明是同一人。
+        previous = {}
+        if user["cred_mode"] == body.mode == "password" and user["cred_blob"]:
+            try:
+                previous = state.vault.open(user["cred_blob"])
+            except ValueError:
+                pass
+        if not previous.get("account") or previous["account"] != value.get("account"):
+            fail(409, "今天還有未簽退的紀錄，無法確認是原帳號。請先以原帳號簽退；若已在校方簽退，請明天再更新")
     state.db.update(
         "users", user["id"], cred_mode=body.mode, cred_blob=state.vault.seal(value), cred_error=None,
         projects_json="[]", projects_at=None,
@@ -254,6 +297,8 @@ async def save_credentials(body: Credentials, user: User, request: Request):
 
 @router.delete("/credentials")
 async def delete_credentials(user: User, request: Request):
+    if request.app.state.db.one("SELECT 1 FROM jobs WHERE user_id = ? AND status = 'running'", user["id"]):
+        fail(409, "有操作正在執行，請等結束後再移除登入資料")
     request.app.state.db.update(
         "users", user["id"], cred_mode=None, cred_blob=None, cred_error=None, projects_json="[]", projects_at=None,
     )
@@ -352,10 +397,17 @@ async def add_day_off(body: DayOff, user: User, request: Request):
     return {"ok": True}
 
 
+class CancelDayOff(BaseModel):
+    expected: DayOff | None = None
+
+
 @router.delete("/days-off/{row_id}")
-async def delete_day_off(row_id: int, user: User, request: Request):
-    owned(request, "days_off", row_id, user)
+async def delete_day_off(row_id: int, user: User, request: Request, body: CancelDayOff | None = None):
     with request.app.state.db.transaction():
+        row = owned(request, "days_off", row_id, user)
+        # SQLite 可能重用剛刪除的請假編號。
+        if body and body.expected and any(row[k] != v for k, v in body.expected.model_dump(mode="json").items()):
+            fail(409, "請假紀錄已變更，請核對日期後再取消")
         request.app.state.db.run("DELETE FROM days_off WHERE id = ?", row_id)
         request.app.state.scheduler.rebuild(user["id"])
     return {"ok": True}
@@ -417,15 +469,46 @@ async def jobs(user: User, request: Request):
     }  # fmt: skip
 
 
+class JobPreview(BaseModel):
+    id: int
+    status: str
+    due_at: int
+    project_mode: ProjectMode | None
+    project: str | None
+    project_preview: str | None
+    content: str | None
+
+
+class JobAction(BaseModel):
+    expected: list[JobPreview] | None = Field(None, min_length=1, max_length=2)
+
+    def check(self, state, user: dict, job_id: int) -> None:
+        if self.expected is None:
+            return
+        # 跳過或恢復可能同時影響簽到、簽退。另一台裝置改班後，
+        # 即使還沒發出提醒、編號相同，也不能依舊畫面操作。
+        jobs = upcoming_jobs(state.db, user, state.scheduler.today().isoformat(), now())
+        job = next((j for j in jobs if j["id"] == job_id), None)
+        if not job or {j.id: j for j in self.expected} != {
+            j["id"]: JobPreview.model_validate(j) for j in jobs
+            if j["shift_id"] == job["shift_id"] and j["date"] == job["date"]
+        }:
+            fail(409, "這一班已變更或過期，請重新整理後再核對")
+
+
 @router.post("/jobs/{job_id}/skip")
-async def skip_job(job_id: int, user: User, request: Request):
+async def skip_job(job_id: int, user: User, request: Request, body: JobAction | None = None):
+    if body:
+        body.check(request.app.state, user, job_id)
     if not request.app.state.scheduler.skip(job_id, user["id"]):
         fail(409, "這次打卡已經執行或處理過了")
     return {"ok": True}
 
 
 @router.post("/jobs/{job_id}/unskip")
-async def unskip_job(job_id: int, user: User, request: Request):
+async def unskip_job(job_id: int, user: User, request: Request, body: JobAction | None = None):
+    if body:
+        body.check(request.app.state, user, job_id)
     if not request.app.state.scheduler.unskip(job_id, user["id"]):
         fail(409, "已過期、請假中或班表已變動，無法恢復，請重新整理")
     return {"ok": True}
@@ -465,7 +548,17 @@ class Invite(BaseModel):
     note: str = Field("", max_length=50)
 
 
-class Disabled(BaseModel):
+class MemberState(BaseModel):
+    username: str
+    created_at: int
+    disabled: bool
+
+
+class MemberAction(BaseModel):
+    expected: MemberState | None = None
+
+
+class Disabled(MemberAction):
     disabled: bool
 
 
@@ -498,16 +591,19 @@ async def delete_invite(code: str, _: Admin, request: Request):
     return {"ok": True}
 
 
-def other_user(request: Request, user_id: int, admin: dict) -> dict:
+def other_user(request: Request, user_id: int, admin: dict, body: MemberAction | None) -> dict:
     if user_id == admin["id"]:
         fail(409, "不能對自己的帳號做這個動作")
-    return request.app.state.db.user(user_id) or fail(404, "找不到這個人")
+    user = request.app.state.db.user(user_id) or fail(404, "找不到這個人")
+    if body and body.expected and body.expected != MemberState.model_validate(user):
+        fail(409, "成員資料已變更，請關閉視窗，重新整理名單後再確認")
+    return user
 
 
 @router.put("/admin/users/{user_id}/disabled")
 async def disable_user(user_id: int, body: Disabled, admin: Admin, request: Request):
     state = request.app.state
-    other_user(request, user_id, admin)
+    other_user(request, user_id, admin, body)
     with state.db.transaction():
         state.db.update("users", user_id, disabled=body.disabled)
         if body.disabled:
@@ -518,19 +614,20 @@ async def disable_user(user_id: int, body: Disabled, admin: Admin, request: Requ
 
 
 @router.post("/admin/users/{user_id}/reset-password")
-async def reset_password(user_id: int, admin: Admin, request: Request):
+async def reset_password(user_id: int, admin: Admin, request: Request, body: MemberAction | None = None):
     db = request.app.state.db
-    other_user(request, user_id, admin)
+    other_user(request, user_id, admin, body)
     password = secrets.token_urlsafe(12)
-    db.update("users", user_id, password_hash=security.hash_password(password))
-    db.run("DELETE FROM sessions WHERE user_id = ?", user_id)
+    with db.transaction():
+        db.update("users", user_id, password_hash=security.hash_password(password), reset_expires_at=now() + 86400)
+        db.run("DELETE FROM sessions WHERE user_id = ?", user_id)
     return {"password": password}
 
 
 @router.delete("/admin/users/{user_id}")
-async def delete_user(user_id: int, admin: Admin, request: Request):
+async def delete_user(user_id: int, admin: Admin, request: Request, body: MemberAction | None = None):
     state = request.app.state
-    other_user(request, user_id, admin)
+    other_user(request, user_id, admin, body)
     if state.db.one("SELECT 1 FROM jobs WHERE user_id = ? AND status = 'running'", user_id):
         fail(409, "這個帳號還有動作執行中，請稍後再試")
     for row in state.db.all("SELECT id FROM jobs WHERE user_id = ?", user_id):

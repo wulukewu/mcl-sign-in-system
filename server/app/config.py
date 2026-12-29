@@ -37,7 +37,7 @@ class Config:
     keep_screenshot_days: int = field(default_factory=lambda: _int("KEEP_SCREENSHOT_DAYS", 14))
 
     default_project: str = field(default_factory=lambda: os.getenv("DEFAULT_PROJECT", "").strip())
-    default_content: str = field(default_factory=lambda: os.getenv("DEFAULT_CONTENT") or "MCL工讀")
+    default_content: str = field(default_factory=lambda: os.getenv("DEFAULT_CONTENT", "").strip() or "工讀")
 
     discord_bot_token: str = field(default_factory=lambda: os.getenv("DISCORD_BOT_TOKEN", ""))
 

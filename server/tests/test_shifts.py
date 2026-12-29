@@ -18,6 +18,7 @@ def clock(app, monkeypatch):
 
     def at(time):
         stamp = scheduler.epoch(MONDAY, time)
+        monkeypatch.setattr("app.api.now", lambda: stamp)
         monkeypatch.setattr("app.scheduler.now", lambda: stamp)
         monkeypatch.setattr("app.shifts.now", lambda: stamp)
 
@@ -71,6 +72,22 @@ def test_project_must_match_one_full_name_and_overrides_cannot_be_blank(app, adm
     assert batch(admin, {**MORNING, "project": "實驗室管理", "content": "乙" * 200}).status_code == 200
     cache_projects(app, admin)
     assert batch(admin, {**AFTERNOON, "project": "實驗室管理"}).status_code == 422
+
+
+def test_stale_shift_does_not_overwrite_another_tab_or_apply_the_rest_of_a_batch(app, admin):
+    cache_projects(app, admin, "圖書館")
+    assert batch(admin, MORNING, AFTERNOON).is_success
+    first, second = shifts(admin)
+    sid = second["id"]
+    assert batch(admin, {"id": sid, "expected": second, "project": "圖書館", "content": "整理書架"}).is_success
+    before = snapshot(app)
+    stale = {"id": sid, "expected": second, "project": None, "content": None, "end": "18:00"}
+    assert batch(admin, stale).status_code == 409
+    assert batch(admin, {"id": first["id"], "expected": first, "start": "08:00"}, stale).status_code == 409
+    assert admin.request("DELETE", f"/api/shifts/{sid}", json={"expected": second}).status_code == 409
+    assert snapshot(app) == before
+    assert batch(admin, {"id": sid, "expected": shifts(admin)[1], "end": "18:00"}).is_success
+    assert shifts(admin)[1]["content"] == "整理書架"
 
 
 def test_batch_can_swap_times_add_dates_and_edit_only_project(app, admin, monkeypatch):
@@ -225,3 +242,76 @@ def test_replanning_cannot_discard_an_unrelated_active_signout(app, admin, clock
     monkeypatch.setattr(app.state.scheduler, "rebuild", lose_signout)
     assert batch(admin, AFTERNOON).status_code == 409
     assert snapshot(app) == before
+
+
+def test_one_off_requires_future_start_and_cannot_reuse_completed_jobs(app, admin, clock):
+    clock("09:02")
+    today = {"date": MONDAY.isoformat(), "start": "09:00", "end": "12:00"}
+    assert batch(admin, today).status_code == 422
+    assert batch(admin, {**today, "start": "09:02"}).status_code == 422
+    assert not shifts(admin)
+    assert batch(admin, {**today, "start": "09:20"}).is_success
+    sid = shifts(admin)[0]["id"]
+    mark_signin(app, sid, "success")
+    clock("12:20")
+    db = app.state.db
+    end = db.one("SELECT * FROM jobs WHERE shift_id = ? AND action = 'signout'", sid)
+    db.update("jobs", end["id"], status="missed", finished_at=end["due_at"] + 960)
+    assert batch(admin, {"id": sid, "end": "13:00"}).status_code == 409
+    db.update("jobs", end["id"], status="success", finished_at=end["due_at"], resolved_project="計畫甲")
+    assert batch(admin, {"id": sid, "start": "13:00", "end": "14:00"}).status_code == 409
+    assert batch(admin, {**today, "start": "13:00", "end": "14:00"}).is_success
+    assert [j["action"] for j in admin.get("/api/jobs").json()["upcoming"]] == ["signin", "signout"]
+
+
+def test_stale_cancellation_cannot_reactivate_another_day(admin):
+    path = "/api/days-off"
+    assert admin.post(path, json={"start": "2026-03-03", "end": "2026-03-03"}).is_success
+    original = admin.get("/api/schedule").json()["days_off"][0]
+    cancel = f"{path}/{original['id']}"
+    assert admin.request("DELETE", cancel, json={"expected": original}).is_success
+    assert admin.post(path, json={"start": "2026-03-04", "end": "2026-03-04"}).is_success
+    assert admin.request("DELETE", cancel, json={"expected": original}).status_code in (404, 409)
+    assert admin.get("/api/schedule").json()["days_off"][0]["start"] == "2026-03-04"
+
+
+def test_same_time_reassignment_retires_only_affected_reminders(app, admin):
+    cache_projects(app, admin, "甲", "乙")
+    assert batch(admin, MORNING, {**AFTERNOON, "project": "甲"}).is_success
+
+    def reminders():
+        app.state.db.run("UPDATE jobs SET reminded = 1")
+        return [j["id"] for j in admin.get("/api/jobs").json()["upcoming"] if j["action"] == "signin"]
+
+    first, second = reminders()
+    assert admin.put("/api/settings", json={"project_mode": "exact", "project": "乙"}).is_success
+    assert admin.post(f"/api/jobs/{first}/skip").status_code == 409
+    third, same = reminders()
+    assert same == second
+    assert batch(admin, {"id": shifts(admin)[1]["id"], "project": "乙"}).is_success
+    assert admin.post(f"/api/jobs/{second}/skip").status_code == 409
+    assert admin.post(f"/api/jobs/{third}/skip").is_success
+
+
+def test_skip_and_restore_recheck_the_pair_before_a_reminder_is_sent(app, admin):
+    cache_projects(app, admin, "圖書館", "系辦")
+    assert batch(admin, {**MORNING, "project": "圖書館"}).is_success
+    sid = shifts(admin)[0]["id"]
+
+    def upcoming():
+        return admin.get("/api/jobs").json()["upcoming"]
+
+    original = upcoming()
+    base = f"/api/jobs/{original[0]['id']}"
+    assert batch(admin, {"id": sid, "project": "系辦"}).is_success
+    assert admin.post(base + "/skip", json={"expected": original}).status_code == 409
+    latest = upcoming()
+    assert all(j["status"] == "pending" for j in latest)
+    assert admin.post(base + "/skip", json={"expected": latest}).is_success
+    skipped = upcoming()
+    assert batch(admin, {"id": sid, "end": "11:30"}).is_success
+    assert admin.post(base + "/unskip", json={"expected": skipped}).status_code == 409
+    updated = upcoming()
+    assert all(j["status"] == "skipped" for j in updated)
+    assert admin.post(base + "/unskip", json={"expected": updated}).is_success
+    assert all(j["status"] == "pending" and j["project"] == "系辦" for j in upcoming())

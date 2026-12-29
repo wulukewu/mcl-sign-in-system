@@ -12,7 +12,7 @@ from .api_helpers import admin, app, member, register
 
 def test_everything_needs_a_session(app, admin):
     stranger = TestClient(app, headers={"content-type": "application/json"})
-    open_paths = {"/api/login", "/api/register", "/api/logout", "/api/health"}
+    open_paths = {"/api/login", "/api/register", "/api/logout", "/api/health", "/api/session"}
     checked = 0
     for path, methods in api_routes(app):
         if path in open_paths:
@@ -41,6 +41,24 @@ def test_members_cannot_use_admin_or_see_others(app, admin, member):
     assert member.get(f"/api/jobs/{job}").status_code == 404
     assert member.get(f"/api/jobs/{job}/screenshot").status_code == 404
     assert member.post(f"/api/jobs/{job}/skip").status_code == 409
+
+
+def test_old_tab_cannot_use_replacement_cookie_even_for_logout(app, admin, member):
+    stranger = TestClient(app)
+    assert stranger.get("/api/session").json() == {"tag": None}
+    tag = admin.get("/api/session").json()["tag"]
+    stale = {"X-Panel-Session": tag}
+    assert admin.get("/api/schedule", headers=stale).is_success
+    assert member.get("/api/schedule", headers=stale).status_code == 401
+    assert member.put("/api/settings", json={"lead_minutes": 43}, headers=stale).status_code == 401
+    assert member.post("/api/logout", json={}, headers=stale).status_code == 401
+    assert member.post("/api/punch", json={"action": "signin"}, headers={"sec-fetch-site": "same-origin"}).status_code == 409
+    old_fetch = {"sec-fetch-site": "same-origin", "sec-fetch-dest": "empty"}
+    assert member.get("/api/jobs", headers=old_fetch).status_code == 409
+    assert member.get("/api/session", headers=old_fetch).json()["tag"]
+    assert admin.get("/api/jobs", headers={**old_fetch, **stale}).is_success
+    assert member.get("/api/me").json()["lead_minutes"] == 10
+    assert stranger.get("/api/me", headers=stale).status_code == 401
 
 
 def test_secrets_are_encrypted_and_never_returned(app, admin, config):
@@ -87,13 +105,45 @@ def test_disable_and_reset(app, admin, member):
     member_id = member.get("/api/me").json()["id"]
     password = admin.post(f"/api/admin/users/{member_id}/reset-password").json()["password"]
     assert member.get("/api/me").status_code == 401
-    assert member.post("/api/login", json={"username": "MEMBER", "password": password}).status_code == 200
+    assert member.post("/api/login", json={"username": "MEMBER", "password": password, "new": "new password"}).is_success
+    assert member.get("/api/me").json()["id"] == member_id
     admin.put(f"/api/admin/users/{member_id}/disabled", json={"disabled": True})
     assert member.get("/api/me").status_code == 401
     admin.put(f"/api/admin/users/{member_id}/disabled", json={"disabled": False})
     assert member.get("/api/me").status_code == 401  # re-enabling cannot resurrect an old session
     assert admin.delete("/api/admin/users/1").status_code == 409
     assert admin.delete(f"/api/admin/users/{member_id}").status_code == 200
+
+
+def test_admin_action_cannot_target_reused_member_id(app, admin, member):
+    uid = member.get("/api/me").json()["id"]
+    expected = next(row for row in admin.get("/api/admin").json()["users"] if row["id"] == uid)
+    base = f"/api/admin/users/{uid}"
+    assert admin.request("DELETE", base, json={"expected": expected}).is_success
+    db = app.state.db
+    db.run("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, 'other', '', ?)", uid, expected["created_at"])
+    assert admin.post(base + "/reset-password", json={"expected": expected}).status_code == 409
+    assert admin.put(base + "/disabled", json={"disabled": True, "expected": expected}).status_code == 409
+    assert admin.request("DELETE", base, json={"expected": expected}).status_code == 409
+    assert db.user(uid)["password_hash"] == "" and not db.user(uid)["disabled"]
+
+
+def test_temporary_password_requires_replacement_before_access_and_expires(app, admin, member, monkeypatch):
+    uid = member.get("/api/me").json()["id"]
+    path = f"/api/admin/users/{uid}/reset-password"
+    temporary = admin.post(path).json()["password"]
+    body = {"username": "member", "password": temporary}
+    assert member.post("/api/login", json=body).json() == {"change_required": True}
+    assert member.get("/api/me").status_code == 401
+    assert member.post("/api/login", json={**body, "new": temporary}).status_code == 422
+    assert member.post("/api/login", json={**body, "new": "a new password"}).is_success
+    assert member.get("/api/me").json()["id"] == uid
+    assert member.post("/api/login", json=body).status_code == 401
+    body["password"] = admin.post(path).json()["password"]
+    deadline = app.state.db.user(uid)["reset_expires_at"]
+    monkeypatch.setattr("app.api.now", lambda: deadline)
+    assert member.post("/api/login", json={**body, "new": "another new password"}).status_code == 401
+    assert member.get("/api/me").status_code == 401
 
 
 def test_manual_punch(app, admin, puncher):
@@ -148,6 +198,7 @@ def test_admin_sees_notification_issue_without_details(app, admin, member):
 
 def test_project_settings_are_independent_and_validate_rules(admin):
     me = admin.get("/api/me").json()
+    assert me["content"] == "工讀"
     assert me["project_mode"] == "auto" and me["project_preview"] is None and me["project_error"] is None
     legacy = {"project": " 數學系 ", "content": " 網管 ", "monthly_cap": 42, "lead_minutes": 5, "notify_success": True}
     assert admin.put("/api/settings", json={**legacy, "project_mode": "keyword"}).status_code == 200
@@ -166,6 +217,19 @@ def test_project_settings_are_independent_and_validate_rules(admin):
         assert admin.put("/api/settings", json=invalid).status_code == 422
     assert admin.put("/api/settings", json={"monthly_cap": None}).status_code == 200
     assert admin.get("/api/me").json()["monthly_cap"] is None
+
+
+def test_stale_preference_or_default_cannot_overwrite_newer_change(admin):
+    path = "/api/settings"
+    assert admin.put(path, json={"lead_minutes": 12, "project_mode": "first"}).is_success
+    assert admin.put(path, json={"lead_minutes": 30, "expected": {"lead_minutes": 10}}).status_code == 409
+    assert admin.put(path, json={"notify_success": False, "expected": {"notify_success": True}}).is_success
+    assert admin.put(path, json={
+        "content": "新工作", "project_mode": "keyword", "project": "助教",
+        "expected": {"project_mode": "auto", "project": "", "content": "工讀"},
+    }).status_code == 409
+    me = admin.get("/api/me").json()
+    assert (me["lead_minutes"], me["notify_success"], me["project_mode"], me["content"]) == (12, False, "first", "工讀")
 
 
 def test_screenshot_must_match_job_even_if_old_files_remain(app, admin, config, puncher):
@@ -190,6 +254,32 @@ def run_punch(client, app, action, **options):
     assert response.status_code == 200, response.text
     client.portal.call(app.state.scheduler.drain)
     return client.get(f"/api/jobs/{response.json()['id']}").json()
+
+
+def test_portal_identity_cannot_change_during_a_shift(app, admin):
+    original = {"mode": "password", "account": "student-a", "password": "before"}
+    other = {**original, "account": "student-b"}
+    assert admin.put("/api/credentials", json=original).is_success
+    run_punch(admin, app, "signin", project="共用計畫")
+    assert admin.put("/api/credentials", json=other).status_code == 409
+    assert admin.put("/api/credentials", json={"mode": "cookies", "cookies": "remember=1"}).status_code == 409
+    assert admin.put("/api/credentials", json={**original, "password": "after"}).is_success
+    assert app.state.vault.open(app.state.db.user(1)["cred_blob"])["account"] == "student-a"
+    assert run_punch(admin, app, "signout")["resolved_project"] == "共用計畫"
+    assert admin.put("/api/credentials", json=other).is_success
+    run_punch(admin, app, "signin", project="共用計畫")
+    assert admin.delete("/api/credentials").is_success
+    assert admin.put("/api/credentials", json=original).status_code == 409
+
+
+def test_no_credential_swap_while_waiting_to_punch(app, admin):
+    now = admin.get("/api/me").json()
+    app.state.db.run(
+        "INSERT INTO jobs (user_id, date, due_at, action, status) VALUES (?, ?, ?, 'signin', 'running')",
+        now["id"], now["today"], now["server_time"],
+    )
+    assert admin.put("/api/credentials", json={"mode": "cookies", "cookies": "remember=1"}).status_code == 409
+    assert admin.delete("/api/credentials").status_code == 409
 
 
 def test_failed_match_still_populates_private_list_until_credentials_change(app, admin, member, puncher):

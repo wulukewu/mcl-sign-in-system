@@ -5,6 +5,37 @@ from playwright.sync_api import expect, sync_playwright
 from .api_helpers import PASSWORD
 
 
+def test_shared_device_invitation_and_old_tab_without_broadcast(panel):
+    url, invite = panel
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        context = browser.new_context(viewport={"width": 375, "height": 720})
+        context.add_init_script("window.BroadcastChannel = undefined")
+        old = context.new_page()
+        assert context.request.post(f"{url}/api/register", data={
+            "username": "library", "password": PASSWORD, "invite": invite,
+        }).ok
+        code = context.request.post(f"{url}/api/admin/invites", data={}).json()["code"]
+        old.goto(f"{url}/#settings/notify")
+        old.get_by_label("提前通知").fill("43")
+        new = context.new_page()
+        new.goto(f"{url}/?invite={code}")
+        expect(new.get_by_role("main")).to_contain_text("library")
+        new.get_by_role("button", name="登出並使用邀請").click()
+        expect(new.get_by_label("邀請碼")).to_have_value(code)
+        new.get_by_label("面板帳號").fill("physics")
+        new.get_by_label("面板密碼").fill(PASSWORD)
+        new.get_by_role("button", name="建立並登入").click()
+        expect(new.get_by_role("heading", name="首次設定")).to_be_visible()
+        with old.expect_response("**/api/settings") as stale:
+            old.get_by_role("button", name="儲存通知偏好").click()
+        assert stale.value.status == 401
+        expect(old.get_by_role("heading", name="登入工讀打卡")).to_be_visible()
+        current = context.request.get(f"{url}/api/me").json()
+        assert current["username"] == "physics" and current["lead_minutes"] == 10
+        browser.close()
+
+
 def test_existing_account_can_load_choose_and_save_work_settings(panel, site):
     url, invite = panel
     site.projects = ["教學計畫"]

@@ -115,7 +115,7 @@ class Notifier:
         if job["status"] in ("success", "already") and not user["notify_success"]:
             return
         # The button was pressed but the outcome is unknown: calling it a failure invites a second punch.
-        unsure = job["code"] == "unverified"
+        unsure = job["code"] in ("unverified", "restart", "internal")
         guidance = "請先到人事系統核對，勿重複送出。" if unsure else "請到面板查看紀錄。"
         details = [job["message"]]
         if job["resolved_project"]:

@@ -203,7 +203,7 @@ input[aria-invalid="true"] { border-color: var(--red); }
 .mast { background: color-mix(in srgb, var(--bg) 70%, transparent); border-bottom: 1px solid var(--hair); }
 .mast-inner, .main-nav, .account { display: flex; align-items: center; }
 .mast-inner { min-height: 74px; gap: clamp(20px, 5vw, 72px); }
-.brand { color: var(--ink); white-space: nowrap; font: 800 1.25rem/1.2 system-ui, sans-serif; letter-spacing: -.02em; gap: 11px; }
+.brand { flex: none; color: var(--ink); white-space: nowrap; font: 800 1.25rem/1.2 system-ui, sans-serif; letter-spacing: -.02em; gap: 11px; }
 .main-nav { align-self: stretch; gap: 8px; }
 .main-nav a {
   position: relative;
@@ -221,10 +221,10 @@ input[aria-invalid="true"] { border-color: var(--red); }
   background: currentColor; left: 10px; right: 10px; border-radius: 3px 3px 0 0;
 }
 .account { margin-left: auto; gap: 6px; color: var(--muted); min-width: 0; }
-.profile { gap: 10px; color: var(--ink); }
-.profile span { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--lavender); color: var(--violet); }
+.profile { gap: 10px; min-width: 0; color: var(--ink); }
+.profile span { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 50%; background: var(--lavender); color: var(--violet); }
 .profile span::after { content: attr(data-initial); }
-.profile b { font-size: .875rem; white-space: nowrap; }
+.profile b { max-width: 12ch; font-size: .875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .profile::before { content: ""; margin-right: 8px; width: 1px; height: 22px; background: var(--hair); }
 
 /* Feedback */
@@ -279,6 +279,9 @@ dialog .end { padding-top: 6px; }
   .mast-inner { min-height: 62px; gap: 8px; }
   .brand { gap: 8px; font-size: 1.125rem; }
   .brand img { width: 29px; height: 29px; }
+  .profile b { display: block; max-width: 14ch; }
+  .profile span { display: none; }
+  .profile { min-height: 44px; padding-inline: 4px; }
   .panel { padding-block: 20px calc(96px + env(safe-area-inset-bottom)); }
   .panel.onboarding { padding-block: 14px 32px; }
   .onboarding .stack { gap: 12px; }
@@ -313,9 +316,9 @@ dialog .end { padding-top: 6px; }
   dialog .stack { gap: 12px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  button, a { transition: color .15s, background-color .15s, border-color .15s; }
+  button, a { transition: border-color .15s; }
   .spin { animation: spin 1.6s linear infinite; }
   @keyframes spin { to { transform: rotate(1turn); } }
   dialog[open], .toast p { animation: arrive .16s ease-out; }
-  @keyframes arrive { from { opacity: 0; transform: translateY(5px); } }
+  @keyframes arrive { from { transform: translateY(5px); } }
 }

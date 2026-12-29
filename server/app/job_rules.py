@@ -19,9 +19,10 @@ def effective_rule(job: dict, user: dict, shift: dict | None, signin: dict | Non
     if signin:
         if signin["status"] in DONE or signin["resolved_project"]:
             return locked_rule(signin)
-        if not job["project_mode"] and signin["project_mode"]:
+        if not job["project_mode"] and signin["project_mode"] and signin["status"] != "skipped":
             job = signin
-    if job["project_mode"]:
+    # 跳過的歷史保存當時設定，預覽恢復時則依最新班表。
+    if job["project_mode"] and job["status"] != "skipped":
         return {k: job[k] for k in ("project_mode", "project", "content")}
     project = shift and shift["project"]
     return dict(

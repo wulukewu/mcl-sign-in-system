@@ -79,7 +79,7 @@ watch(test, job => {
 
     <div class="spread">
       <h3>打卡計畫 <small v-if="loaded">{{ rows.length }} 項</small></h3>
-      <button v-if="me.cred_mode" class="compact" :class="{ primary: !loaded }" type="button" :disabled="locked"
+      <button v-if="me.cred_mode" class="compact" :class="{ primary: !loaded && !me.cred_error }" type="button" :disabled="locked || !!me.cred_error"
         aria-describedby="project-check" @click="run(checkProjects)">
         <Icon name="refresh" :size="16" />{{ loaded ? '重整清單' : '載入清單' }}
       </button>
@@ -88,7 +88,7 @@ watch(test, job => {
     <div class="hint">
       <p v-if="loaded">上次讀取 <span class="time">{{ stamp(me.projects_at) }}</span></p>
       <p v-else>尚未讀取人事系統的計畫，可先設定關鍵字。</p>
-      <small v-if="me.cred_mode" id="project-check">用已存資料測試登入，不會打卡。</small>
+      <small v-if="me.cred_mode" id="project-check">{{ me.cred_error ? '請先更新 Portal 登入資料，再讀取清單。' : '用已存資料測試登入，不會打卡。' }}</small>
     </div>
     <div class="ticket" role="status">
       <div class="actions"><Icon name="work" :size="17" />已儲存：{{ ruleLabel(saved) }}</div>

@@ -3,6 +3,7 @@
 import asyncio
 import json
 from datetime import date, datetime
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -110,7 +111,8 @@ async def test_skip_covers_the_whole_shift(sched, clock, puncher):
     assert sched.skip(job["id"], 1)
     assert status(sched, "signout") == "skipped"
     assert sched.unskip(job["id"], 1) and status(sched, "signout") == "pending"
-    sched.skip(job["id"], 1)
+    assert not sched.skip(job["id"], 1)
+    assert sched.skip(scheduled(sched, "signin")["id"], 1)
     sched.rebuild(1)  # editing the schedule must not revive it
     await at(sched, clock, f"{MONDAY} 09:00")
     await at(sched, clock, f"{MONDAY} 17:00")
@@ -192,6 +194,21 @@ async def test_restart_while_running(sched, clock, puncher):
     await at(sched, clock, f"{MONDAY} 09:02")
     assert status(sched, "signin") == "success"
     assert puncher.requests == [dict(action="signin", project_mode="exact", project="原計畫", content="舊")]
+
+
+@pytest.mark.parametrize("action", ["signin", "signout"])
+async def test_unstarted_manual_job_does_not_erase_active_shift_on_restart(sched, clock, puncher, action):
+    sched.plan(1)
+    await at(sched, clock, f"{MONDAY} 09:00")
+    clock.set(f"{MONDAY} 10:00")
+    queued = sched.start_manual(1, action, "p")
+    sched.recover()
+    await sched.drain()
+    assert sched.db.one("SELECT code FROM jobs WHERE id = ?", queued)["code"] == "not_started"
+    assert sched.open_projects(1) == ["p"] and status(sched, "signout") == "pending"
+    await at(sched, clock, f"{MONDAY} 17:00")
+    assert puncher.calls == ["signin", "signout"]
+    assert sched.worked_by_project(1) == {"p": 8 * 3600}
 
 
 async def test_legacy_running_signin_cannot_be_replayed_even_without_an_attempt_counter(sched, clock, puncher):
@@ -363,6 +380,76 @@ async def test_attempted_job_is_not_replayed_after_restart(sched, clock, puncher
     await at(sched, clock, f"{MONDAY} 17:00")
     assert scheduled(sched, action)["code"] == "restart"
     assert puncher.calls == ([] if action == "signin" else ["signin"])
+    assert sched.sent.count((("簽到" if action == "signin" else "簽退") + "無法確認", None)) == 1
+
+
+async def test_retry_uses_current_cap_and_end(sched, clock, puncher):
+    sched.db.update("users", 1, monthly_cap=8)
+    sched.plan(1)
+    async def timeout(*args, **kwargs):
+        puncher.calls.append(args[0])
+        sched.db.update("shifts", 1, end="18:00")
+        return Result("failed", "timeout", retry=True)
+
+    puncher.run = timeout
+    await at(sched, clock, f"{MONDAY} 09:00")
+    assert puncher.calls == ["signin"]
+    assert scheduled(sched, "signin")["status"] == scheduled(sched, "signout")["status"] == "capped"
+
+
+async def test_cap_includes_elapsed_time_from_open_project_but_ledger_waits_for_signout(sched, clock, puncher):
+    sched.db.update("users", 1, monthly_cap=8)
+    sched.plan(1)
+    clock.set(f"{MONDAY} 08:30")
+    await manual(sched, "signin", "其他")
+    await at(sched, clock, f"{MONDAY} 09:00")
+    assert scheduled(sched, "signin")["status"] == "capped" and puncher.calls == ["signin"]
+    assert sched.open_seconds(1) == 1800 and sched.worked_seconds(1) == 0
+    await manual(sched, "signout")
+    assert sched.open_seconds(1) == 0 and sched.worked_by_project(1) == {"其他": 1800}
+
+
+async def test_cap_does_not_count_manual_signin_minutes_twice_on_late_dispatch(sched, clock, puncher):
+    sched.db.update("users", 1, monthly_cap=8)
+    sched.plan(1)
+    clock.set(f"{MONDAY} 09:00")
+    await manual(sched, "signin", "p")
+    puncher.results = [Result("already", "already", resolved_project="p")]
+    await at(sched, clock, f"{MONDAY} 09:01")
+    assert scheduled(sched, "signin")["status"] == "already"
+    await at(sched, clock, f"{MONDAY} 17:00")
+    assert sched.worked_seconds(1) == 28800 and not sched.open_projects(1)
+
+
+async def test_midnight_readback_requires_review_even_if_browser_reports_success(sched, clock, puncher):
+    sched.db.update("shifts", 1, end="23:59")
+    sched.plan(1)
+    await at(sched, clock, f"{MONDAY} 09:00")
+    async def signout(*args, **kwargs):
+        clock.set("2026-03-03 00:00:01")
+        return Result("success", "ok", resolved_project="p")
+
+    puncher.run = signout
+    await at(sched, clock, f"{MONDAY} 23:59:56")
+    assert scheduled(sched, "signout")["code"] == "unverified"
+    assert sched.sent[-1] == ("簽退無法確認", None)
+
+
+def test_moving_shift_invalidates_old_reminder_and_skip_records_the_intended_project(sched):
+    sched.db.update("shifts", 1, project="甲", content="原內容")
+    sched.plan(1)
+    old = scheduled(sched, "signin")
+    sched.db.update("shifts", 1, start="11:00", project="乙", content="新內容")
+    sched.rebuild(1)
+    assert sched.skip(old["id"], 1) is None
+    new = scheduled(sched, "signin")
+    assert sched.skip(new["id"], 1)
+    for action in ("signin", "signout"):
+        job = scheduled(sched, action)
+        assert job["project"] == "乙" and job["content"] == "新內容" and job["resolved_project"] is None
+    sched.db.update("shifts", 1, project="丙")
+    assert sched.unskip(new["id"], 1)
+    assert sched.job_rule(scheduled(sched, "signin"))["project"] == "丙"
 
 
 async def test_retry_pins_first_selection_and_preserves_refresh(sched, clock, puncher):
@@ -543,6 +630,20 @@ async def test_bot_commands_and_button_survive_a_restart(sched):
     button = SkipButton(17)
     assert SkipButton.__discord_ui_compiled_template__.fullmatch(button.item.custom_id)["job"] == "17"
     assert await bot.direct_message(1, {"title": "x"}, 17) == "Discord bot 還沒連上"
+
+
+async def test_restart_notice_can_wait_for_discord_and_rechecks_owner(sched):
+    bot = Bot(sched)
+    recipient = AsyncMock()
+    bot.fetch_user = AsyncMock(return_value=recipient)
+    bot.wait_until_ready = AsyncMock()
+    sched.db.update("users", 1, discord_id="42")
+    assert await bot.direct_message(42, {"title": "簽退無法確認"}, None, owner_id=1) is None
+    bot.wait_until_ready.assert_awaited_once()
+    recipient.send.assert_awaited_once()
+    bot.wait_until_ready.side_effect = lambda: sched.db.update("users", 1, discord_id=None)
+    assert "綁定已變更" in await bot.direct_message(42, {"title": "簽退無法確認"}, None, owner_id=1)
+    recipient.send.assert_awaited_once()
 
 
 def test_webhook_only_reaches_discord():

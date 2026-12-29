@@ -16,6 +16,7 @@ const pages = {
 }
 const tabs = computed(() => Object.keys(pages).filter(k => k !== 'setup' && (k !== 'admin' || store.me?.is_admin)))
 const hash = ref(location.hash)
+const invite = ref(new URLSearchParams(location.search).get('invite'))
 const route = computed(() => hash.value.slice(1).split('/'))
 const page = computed(() => [...tabs.value, 'setup'].includes(route.value[0]) ? route.value[0] : 'home')
 const theme = ref(localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'))
@@ -29,9 +30,10 @@ function readHash() {
   decide(false)
   store.toast = null
   hash.value = location.hash
+  invite.value = new URLSearchParams(location.search).get('invite')
 }
 watch([hash, () => store.me?.id], async () => {
-  document.title = `${store.me ? pages[page.value][0] : '登入'} · MCL 打卡`
+  document.title = `${store.me ? pages[page.value][0] : '登入'} · 工讀打卡`
   await nextTick()
   document.querySelector('main')?.focus({ preventScroll: true })
   window.scrollTo(0, 0)
@@ -58,10 +60,15 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisible)
 })
 
-async function logout() {
+function dismissInvite() {
+  history.replaceState(null, '', `/${location.hash}`)
+  invite.value = null
+}
+
+async function logout(useInvite = false) {
   try {
     await api('POST', '/logout')
-    history.replaceState(null, '', '/')
+    history.replaceState(null, '', useInvite && invite.value ? `/?invite=${encodeURIComponent(invite.value)}` : '/')
     readHash()
     clearSession()
   } catch (err) {
@@ -73,8 +80,8 @@ async function logout() {
 <template>
   <header class="mast">
     <div class="wrap mast-inner">
-      <a href="#home" class="brand"><img src="/icon.svg" alt="" width="33" height="33" />MCL 打卡</a>
-      <nav v-if="store.me && page !== 'setup'" class="main-nav" aria-label="主選單">
+      <a href="#home" class="brand"><img src="/icon.svg" alt="" width="33" height="33" />工讀打卡</a>
+      <nav v-if="store.me && !invite && page !== 'setup'" class="main-nav" aria-label="主選單">
         <a v-for="key in tabs" :key="key" :href="`#${key}`" :aria-current="page === key ? 'page' : undefined">
           <Icon :name="key" />{{ pages[key][0] }}
         </a>
@@ -84,11 +91,11 @@ async function logout() {
           <Icon :name="theme === 'dark' ? 'sun' : 'moon'" :size="21" />
         </button>
         <template v-if="store.me">
-          <a class="profile" href="#settings/password" :aria-label="`${store.me.username} 的帳號設定`" :title="store.me.username">
+          <a v-if="!invite" class="profile" href="#settings/password" :aria-label="`${store.me.username} 的帳號設定`" :title="store.me.username">
             <span aria-hidden="true" :data-initial="store.me.username[0].toUpperCase()"></span>
-            <b v-if="store.me.username.length <= 10">{{ store.me.username }}</b>
+            <b>{{ store.me.username }}</b>
           </a>
-          <button class="square bare" title="登出" aria-label="登出" @click="logout"><Icon name="logout" /></button>
+          <button class="square bare" title="登出" aria-label="登出" @click="logout(!!invite)"><Icon name="logout" /></button>
         </template>
       </div>
     </div>
@@ -101,6 +108,14 @@ async function logout() {
     </section>
     <section v-if="!store.ready && !store.offline" class="loading" role="status"><Icon name="refresh" class="spin" />正在讀取面板…</section>
     <Auth v-else-if="store.ready && !store.me" @enter="readHash" />
+    <section v-else-if="store.me && invite" class="surface pad stack">
+      <h1>收到工讀打卡邀請</h1>
+      <p>目前登入的是 <b>{{ store.me.username }}</b>。邀請連結是用來建立新帳號的。</p>
+      <div class="actions">
+        <button class="primary" @click="logout(true)">登出並使用邀請</button>
+        <button @click="dismissInvite">繼續使用目前帳號</button>
+      </div>
+    </section>
     <template v-else-if="store.me">
       <div v-if="store.uncertain" class="notice warn" role="alert">
         <Icon name="question" /><p class="grow">{{ ['check', 'inspect'].includes(store.uncertain) ? '尚未取得查詢結果，請查看紀錄。' : '打卡結果不明，請先查人事系統，勿重複送出。' }}</p>

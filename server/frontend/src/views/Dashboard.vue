@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { ACTIONS, change, clock, confirmAction, dayOf, isPunch, onLeave, relativeDay, store } from '../store'
+import { ACTIONS, change, clock, confirmAction, dayOf, isPunch, onLeave, refresh, relativeDay, store } from '../store'
 import { advice, cause, matchesShift, overCap, plannedProject, projectRule, result } from '../jobs'
 import { checkProjects } from '../projects'
 import { useTask } from '../useTask'
@@ -128,7 +128,14 @@ async function toggleSkip(job) {
     error.value = '這次打卡已變更或過期，請重新核對。'
     return
   }
-  run(() => change('POST', `/jobs/${job.id}/${restore ? 'unskip' : 'skip'}`, {}, `已${verb}這次打卡`))
+  run(async () => {
+    try {
+      await change('POST', `/jobs/${job.id}/${restore ? 'unskip' : 'skip'}`, { expected: [job, ...same] }, `已${verb}這次打卡`)
+    } catch (err) {
+      if (err.status === 409) await refresh()
+      throw err
+    }
+  })
 }
 </script>
 
@@ -236,6 +243,7 @@ async function toggleSkip(job) {
         <span v-for="n in 40" :key="n" :class="{ filled: n <= Math.round(used * 40), full: used >= 1 }"></span>
       </div>
       <p class="hint"><span v-if="used >= 1" class="warn">已達上限，暫不簽到。</span>合計所有計畫的配對工時，以人事系統為準。</p>
+      <p v-if="me.open_seconds && me.monthly_cap" class="hint">另有約 {{ Math.floor(me.open_seconds / 60) }} 分鐘未簽退，檢查上限時會先計入。</p>
       <div class="rule stack tight">
         <div class="spread">
           <h2>手動打卡</h2>

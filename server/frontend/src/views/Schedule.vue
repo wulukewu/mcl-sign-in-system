@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { change, confirmAction, dayOf, minutes, store, WEEKDAYS, weekday } from '../store'
+import { change, confirmAction, dayOf, minutes, refresh, store, WEEKDAYS, weekday } from '../store'
 import { previewRule, projectRows, ruleLabel, savedRule } from '../projects'
 import { useTask } from '../useTask'
 import Modal from '../components/Modal.vue'
@@ -39,7 +39,14 @@ async function remove(row, off = false) {
   const label = off ? `取消 ${dayOf(row.start)} 起的請假？` : `刪除${row.date ? dayOf(row.date) : WEEKDAYS[row.weekday]} ${row.start}–${row.end}？`
   const msg = off ? '符合班表的未來場次將重新排程。' : `計畫：${row.plan}。刪除後會取消這個班的待執行打卡。`
   if (!await confirmAction(label, msg, off ? '取消請假' : '刪除班次', true)) return
-  run(() => change('DELETE', `/${off ? 'days-off' : 'shifts'}/${row.id}`, {}, off ? '已取消請假' : '已刪除班次'))
+  run(async () => {
+    try {
+      await change('DELETE', `/${off ? 'days-off' : 'shifts'}/${row.id}`, { expected: row }, off ? '已取消請假' : '已刪除班次')
+    } catch (err) {
+      if ([404, 409].includes(err.status)) await refresh()
+      throw err
+    }
+  })
 }
 </script>
 

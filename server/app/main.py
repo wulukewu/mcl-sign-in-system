@@ -16,10 +16,11 @@ from .api import router
 from .bot import Bot
 from .config import Config
 from .db import Database, now
+from .dependencies import COOKIE
 from .notify import Notifier
 from .punch import Puncher
 from .scheduler import TICK_SECONDS, Scheduler
-from .security import Throttle, Vault
+from .security import Throttle, Vault, session_tag
 
 log = logging.getLogger("app")
 STATIC = Path(__file__).parent / "static"
@@ -89,7 +90,7 @@ def create_app(config: Config | None = None, puncher: Puncher | None = None, run
         if notifier.bot:
             await notifier.bot.close()
 
-    app = FastAPI(title="MCL Sign-in Server", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="工讀打卡", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.config, app.state.db, app.state.vault = config, db, vault
     app.state.scheduler, app.state.notifier = scheduler, notifier
     app.state.throttle = Throttle()
@@ -101,6 +102,18 @@ def create_app(config: Config | None = None, puncher: Puncher | None = None, run
             "content-type", ""
         ).startswith("application/json"):
             return JSONResponse({"detail": "只接受 JSON"}, 415)
+        expected = request.headers.get("X-Panel-Session")
+        if expected is not None and expected != session_tag(request.cookies.get(COOKIE, "")):
+            return JSONResponse({"detail": "此分頁的登入已變更，請重新登入"}, 401)
+        # 升級前的分頁沒有識別值，不能用別的分頁的 Cookie 輪詢私人資料或寫入。
+        # 直接開啟截圖仍由該路由核對登入者與工作擁有者。
+        if (
+            expected is None and request.headers.get("sec-fetch-site")
+            and (request.method in ("POST", "PUT", "DELETE") or request.headers.get("sec-fetch-dest") == "empty")
+            and request.url.path.startswith("/api/")
+            and request.url.path not in ("/api/login", "/api/register", "/api/session", "/api/health")
+        ):
+            return JSONResponse({"detail": "面板已更新，請重新整理頁面再操作"}, 409)
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = CSP
         response.headers["X-Content-Type-Options"] = "nosniff"

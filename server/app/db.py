@@ -101,7 +101,8 @@ CREATE INDEX jobs_by_day ON jobs(user_id, date, finished_at);
 -- Leave all v1 job names/rules NULL. The current user preference cannot
 -- prove which project an earlier sign-in actually used.
 """
-MIGRATIONS = (SCHEMA_V1, PROJECTS_V2)
+RESET_V3 = "ALTER TABLE users ADD COLUMN reset_expires_at INTEGER;"
+MIGRATIONS = (SCHEMA_V1, PROJECTS_V2, RESET_V3)
 VERSION = len(MIGRATIONS)
 
 

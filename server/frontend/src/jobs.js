@@ -33,7 +33,7 @@ const causes = {
   cookie_expired: 'Cookie 失效', otp_required: '缺少 OTP 金鑰', otp_rejected: 'OTP 驗證未通過',
   humansys_denied: '無法進入人事系統', alert: '人事系統訊息', no_button: '沒有打卡按鈕',
   project_not_found: '找不到計畫', project_ambiguous: '符合多個計畫', project_unknown: '簽到計畫不明',
-  not_signed_in: '查無簽到', restart: '伺服器重啟', internal: '系統錯誤',
+  not_signed_in: '查無簽到', restart: '伺服器重啟', not_started: '排隊時重啟，未送出', internal: '系統錯誤',
 }
 export const cause = job => causes[job.code] || result(job).label
 
@@ -48,6 +48,8 @@ export function advice(job) {
   if (job.status === 'missed') return ['已超過補打時間，請到人事系統核對並補登。']
   const verify = punch ? '請核對人事系統，必要時補登。' : ''
   switch (job.code) {
+    case 'not_started':
+      return [punch ? '這次操作未送出。請先核對目前狀態與排程，再決定是否手動打卡。' : '這次操作未送出，請重新查詢。']
     case 'no_credentials': case 'credentials': case 'bad_credentials': case 'cookie_expired':
     case 'otp_required': case 'otp_rejected':
       return [`請更新 Portal 登入資料後再測試。${verify}`, 'portal']
@@ -99,9 +101,11 @@ export function matchesShift(job) {
 }
 
 export function overCap(job) {
-  const { monthly_cap, worked_seconds, today } = store.me
+  const { monthly_cap, worked_seconds, today, server_time } = store.me
   if (!monthly_cap || job.action !== 'signin' || job.date.slice(0, 7) !== today.slice(0, 7)) return false
   const shift = store.schedule.shifts.find(s => s.id === job.shift_id)
-  const span = shift ? (minutes(shift.end) - minutes(shift.start)) * 60 : 0
-  return worked_seconds >= monthly_cap * 3600 || worked_seconds + span > monthly_cap * 3600
+  const elapsed = Math.max(0, server_time - job.due_at)
+  const span = shift ? Math.max(0, (minutes(shift.end) - minutes(shift.start)) * 60 - elapsed) : 0
+  const used = worked_seconds + (job.date === today ? store.me.open_seconds || 0 : 0)
+  return used >= monthly_cap * 3600 || used + span > monthly_cap * 3600
 }

@@ -1,5 +1,6 @@
 """The shared Discord bot: account binding, direct messages and the skip button."""
 
+import asyncio
 import logging
 import re
 from datetime import datetime
@@ -61,7 +62,7 @@ def today_summary(scheduler: Scheduler, discord_id: int) -> str:
     lines = []
     for j in jobs:
         clock = datetime.fromtimestamp(j["due_at"], scheduler.config.tz)
-        status = "無法確認" if j["code"] == "unverified" else names[j["status"]]
+        status = "無法確認" if j["code"] in ("unverified", "restart", "internal") else names[j["status"]]
         line = f"{clock:%H:%M} {ACTIONS[j['action']]}：{status}"
         if project := j["resolved_project"] or previews.get(j["id"]):
             label = "預計：" if not j["resolved_project"] else ""
@@ -121,7 +122,11 @@ class Bot(discord.Client):
     ) -> str | None:
         """Returns an error text, or None when delivered."""
         if not self.is_ready():
-            return "Discord bot 還沒連上"
+            # 重啟時排程復原通常比 Discord 連線快，讓中斷通知有時間送達。
+            try:
+                await asyncio.wait_for(self.wait_until_ready(), timeout=10)
+            except (TimeoutError, RuntimeError):
+                return "Discord bot 還沒連上"
         view = None
         if skip_job:
             view = discord.ui.View(timeout=None)

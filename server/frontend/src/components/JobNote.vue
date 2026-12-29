@@ -19,7 +19,7 @@ const timeLabel = computed(() => {
       <Icon name="work" :size="16" /><b>{{ job.resolved_project }}</b>
     </p>
     <p v-else-if="detail && (job.project_mode || isPunch(job.action) || job.action === 'inspect')">
-      <template v-if="job.project_mode">未確認計畫 · </template>{{ projectRule(job) }}
+      <template v-if="job.project_mode">{{ ['skipped', 'capped'].includes(job.status) ? '預定計畫' : '未確認計畫' }} · </template>{{ projectRule(job) }}
     </p>
     <p v-if="detail && job.action === 'signin' && job.content">
       {{ job.status === 'success' ? '工作內容' : '預定內容' }}：{{ job.content }}

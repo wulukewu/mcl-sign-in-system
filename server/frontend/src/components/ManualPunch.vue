@@ -41,7 +41,7 @@ const issue = computed(() => {
   if (credentials.value) return '請先更新 Portal 登入資料。'
   if (!inspect && store.offline) return '資料未同步，請恢復連線再打卡。'
   if (props.locked) return '上一個動作還在執行，請稍候。'
-  if (signin && me.value.monthly_cap && me.value.worked_seconds >= me.value.monthly_cap * 3600) return '本月總工時已達上限。'
+  if (signin && me.value.monthly_cap && me.value.worked_seconds + (me.value.open_seconds || 0) >= me.value.monthly_cap * 3600) return '本月含未簽退的工時已達上限。'
   if (inspect && project.value === null) return ''
   if (project.value && !selected.value) return '清單已變更，請重新選擇計畫。'
   if (noChoice.value) return '沒有可辨識的計畫，請更新清單。'
@@ -115,6 +115,7 @@ function submit() {
       <p v-if="inspect" class="hint">只查人事系統的簽到狀態，不會打卡或計入工時。</p>
       <p v-else class="hint">
         <span v-if="uncertain" class="warn">上次打卡狀態不明，請先查詢。</span>
+        <span v-if="signin && open.length && selected && !selected.open" class="warn">另有尚未簽退的計畫，請先核對是否會重複計算工時。</span>
         <span v-if="signout && open.length && selected && !selected.open" class="warn">這不是原簽到計畫。</span>
         會在人事系統留下真實工時紀錄，不會更動預設或排程。
       </p>

@@ -103,9 +103,10 @@ async function revoke(i) {
   })
 }
 async function manage(action) {
-  const { id, username, disabled } = member.value
+  const { id, username, created_at, disabled } = member.value
+  const expected = { username, created_at, disabled }
   const [verb, text] = {
-    reset: ['重設面板密碼', '所有裝置都會登出。新產生的臨時密碼只顯示一次。'],
+    reset: ['重設面板密碼', '所有裝置都會登出。臨時密碼只顯示一次，24 小時內有效。'],
     toggle: disabled ? ['啟用帳號', '恢復登入權限，並依現有設定重新排程。'] : ['停用帳號', '所有裝置都會登出，後續排程停止。執行中的動作可能繼續，請本人確認是否需要簽退。'],
     delete: ['刪除帳號', '登入資料、排班、紀錄和截圖都會刪除，無法復原。'],
   }[action]
@@ -118,10 +119,10 @@ async function manage(action) {
   run(async () => {
     const base = `/admin/users/${id}`
     if (action === 'reset') {
-      const { password } = await api('POST', `${base}/reset-password`)
+      const { password } = await api('POST', `${base}/reset-password`, { expected })
       secret.value = { username, password }
-    } else if (action === 'toggle') await api('PUT', `${base}/disabled`, { disabled: !disabled })
-    else await api('DELETE', base)
+    } else if (action === 'toggle') await api('PUT', `${base}/disabled`, { disabled: !disabled, expected })
+    else await api('DELETE', base, { expected })
     member.value = null
     await load()
     if (action !== 'reset') toast(`${username}：已${verb}`)
@@ -235,7 +236,7 @@ async function manage(action) {
     <p v-if="error" class="error" role="alert">{{ error }}</p>
   </Modal>
   <Modal v-if="secret" :title="`${secret.username} 的臨時密碼`" @close="secret = null">
-    <p>只顯示這一次，請交給本人並提醒登入後更換。</p>
+    <p>只顯示這一次，請私下交給本人。須在 24 小時內以臨時密碼設定新密碼，才能進入面板。</p>
     <input aria-label="臨時密碼" readonly :value="secret.password" class="time" @focus="$event.target.select()" />
     <button @click="secret = null">完成</button>
   </Modal>

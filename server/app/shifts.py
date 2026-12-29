@@ -29,9 +29,9 @@ class Shift(BaseModel):
 
     def values(self, original: dict | None, projects: list[str], today: str) -> dict:
         fields = self.model_fields_set
-        values = self.model_dump(mode="json", exclude={"id"})
+        values = self.model_dump(mode="json", exclude={"id", "expected"})
         if original:
-            if not fields - {"id"}:
+            if not fields - {"id", "expected"}:
                 fail(422, "請選擇要調整的欄位")
             # Missing means preserve, while explicit null restores the account default.
             for key in ("start", "end", "project", "content"):
@@ -58,6 +58,7 @@ class Shift(BaseModel):
 
 class BatchItem(Shift, extra="forbid"):
     id: ShiftId | None = Field(None, strict=True)
+    expected: Shift | None = None
 
 
 class Batch(BaseModel):
@@ -69,6 +70,15 @@ class Batch(BaseModel):
         if len(ids) != len(set(ids)):
             raise ValueError("同一班次只能調整一次")
         return self
+
+
+class DeleteShift(BaseModel):
+    expected: Shift | None = None
+
+
+def _check_original(expected: Shift | None, row: dict) -> None:
+    if expected and any(row[k] != v for k, v in expected.model_dump(mode="json").items()):
+        fail(409, "班次已在其他分頁或裝置變更，請關閉視窗，重新核對班表後再操作")
 
 
 def _weekday(shift: dict) -> int:
@@ -122,18 +132,26 @@ def _protect(scheduler, job: dict, original: dict, updated: dict | None) -> None
     day = Date.fromisoformat(job["date"])
     if updated["end"] != original["end"] and scheduler.epoch(day, updated["end"]) <= now():
         fail(409, f"{label} 已簽到或正在打卡，請選擇還沒到的簽退時間")
+    if updated["end"] != original["end"] and scheduler.db.one(
+        "SELECT 1 FROM jobs WHERE shift_id = ? AND date = ? AND action = 'signout'"
+        " AND status NOT IN ('pending', 'skipped')", job["shift_id"], job["date"],
+    ):
+        fail(409, f"{label} 的簽退已處理或錯過，改時間不會重新打卡。請先到人事系統核對")
 
 
-def _apply(request: Request, user: dict, changes: list[tuple[int | None, Shift | None]]):
+def _apply(request: Request, user: dict, changes: list[tuple[int | None, Shift | DeleteShift]]):
     state = request.app.state
     db, user_id = state.db, user["id"]
-    with db.transaction():
+    with db.transaction(), state.scheduler.editing_rules(user):
         day = state.scheduler.today()
         today = day.isoformat()
         originals = {sid: owned(request, "shifts", sid, user) for sid, _ in changes if sid is not None}
+        for sid, body in changes:
+            if sid is not None and isinstance(body, (BatchItem, DeleteShift)):
+                _check_original(body.expected, originals[sid])
         projects = cached_projects(user) or []
         staged = [
-            (sid, body.values(originals.get(sid), projects, today) if body is not None else None)
+            (sid, body.values(originals.get(sid), projects, today) if isinstance(body, Shift) else None)
             for sid, body in changes
         ]
         # Remove all old versions before checking any replacements: two shifts
@@ -154,6 +172,22 @@ def _apply(request: Request, user: dict, changes: list[tuple[int | None, Shift |
             sid = job["shift_id"]
             if sid in edits:
                 _protect(state.scheduler, job, originals[sid], edits[sid])
+
+        for sid, values in staged:
+            if not values:
+                continue
+            original = originals.get(sid)
+            if original and today in (original["date"], values["date"]) and not any(
+                job["shift_id"] == sid for job in open_jobs
+            ) and db.one(
+                "SELECT 1 FROM jobs WHERE shift_id = ? AND date = ? AND action = 'signin'"
+                " AND status NOT IN ('pending', 'running', 'skipped')", sid, today,
+            ):
+                fail(409, "這一班今天已執行或結束，無法重新排程。若要再上班，請新增另一班")
+            if values["date"] == today and (
+                not original or original["date"] != today or values["start"] != original["start"]
+            ) and state.scheduler.epoch(day, values["start"]) <= now():
+                fail(422, "單次班的開始時間已到，請選擇未來的時間。已上班請先核對紀錄，再手動簽到")
 
         for sid, values in staged:
             if values is None:
@@ -190,5 +224,5 @@ async def edit_shift(shift_id: ShiftId, body: Shift, user: User, request: Reques
 
 
 @router.delete("/shifts/{shift_id}")
-async def delete_shift(shift_id: ShiftId, user: User, request: Request):
-    return _apply(request, user, [(shift_id, None)])
+async def delete_shift(shift_id: ShiftId, user: User, request: Request, body: DeleteShift | None = None):
+    return _apply(request, user, [(shift_id, body or DeleteShift())])

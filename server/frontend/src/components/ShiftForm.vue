@@ -1,6 +1,6 @@
 <script setup>
 import { computed, reactive, ref, useId, watch } from 'vue'
-import { api, dayOf, minutes, refresh, store, toast, WEEKDAYS, weekday } from '../store'
+import { api, clock, dayOf, minutes, onLeave, refresh, store, toast, WEEKDAYS, weekday } from '../store'
 import { previewRule, projectRows, ruleLabel, savedRule } from '../projects'
 import { useTask } from '../useTask'
 
@@ -10,7 +10,9 @@ const { busy, error, run } = useTask()
 const errorBox = ref(null)
 const field = ref('')
 const id = useId()
-const shifts = computed(() => store.schedule.shifts)
+// 保留開啟視窗時看到的班表，避免輪詢把其他分頁的新設定當成已核對的原值。
+const initialShifts = store.schedule.shifts
+const shifts = computed(() => props.bulk ? initialShifts : store.schedule.shifts)
 const initial = props.shift || (props.bulk && shifts.value[0])
 const sameSlot = s => Boolean(s.date) === Boolean(initial.date) && s.start === initial.start && s.end === initial.end
 const form = reactive({
@@ -68,6 +70,10 @@ const timeIssue = computed(() => {
   if (!form.start) return ''
   if (form.hours !== null && !end.value) return '班次不能跨日，請縮短時數或提早簽到。'
   if (end.value && duration.value <= 0) return '簽退時間必須晚於簽到，同一班不能跨日。'
+  if (!props.bulk && form.kind === 'once' && form.date === store.me.today && form.start <= clock(store.now)
+    && (props.shift?.date !== form.date || props.shift.start !== form.start)) {
+    return '今天的簽到時間已到，請改選未來的時間。已上班請先核對紀錄，再手動簽到。'
+  }
   return ''
 })
 
@@ -122,7 +128,7 @@ function plan() {
     if (selected.value.every(s => Object.keys(patch).every(key => s[key] === patch[key]))) {
       invalid('shifts', '所選班次都已是這個設定。')
     }
-    rows = selected.value.map(s => ({ id: s.id, ...patch }))
+    rows = selected.value.map(s => ({ id: s.id, expected: s, ...patch }))
   } else {
     rows = form.kind === 'once'
       ? [{ id: props.shift?.id, date: form.date, ...patch }]
@@ -151,6 +157,7 @@ function save() {
     const rows = plan()
     emit('busy', true)
     try {
+      if (props.shift) rows[0].expected = props.shift
       await api('POST', '/shifts/batch', { shifts: rows })
       await refresh()
       if (!store.me) return
@@ -216,7 +223,7 @@ function save() {
       <div v-if="form.changeTime" class="stack tight">
         <div class="pair">
           <label>簽到時間<input v-model="form.start" type="time" required
-            :aria-invalid="!!error && field === 'time'" :aria-describedby="error && field === 'time' ? id : undefined" /></label>
+            :aria-invalid="!!timeIssue || (!!error && field === 'time')" :aria-describedby="timeIssue ? `${id}-time` : error && field === 'time' ? id : undefined" /></label>
           <label>簽退時間<input v-model="end" type="time" required
             :aria-invalid="!!timeIssue || (!!error && field === 'time')"
             :aria-describedby="timeIssue ? `${id}-time` : error && field === 'time' ? id : undefined" /></label>
@@ -240,6 +247,8 @@ function save() {
           </button>
         </div>
         <p v-if="timeIssue" :id="`${id}-time`" class="error" role="alert">{{ timeIssue }}</p>
+        <p v-else-if="!bulk && form.kind === 'once' && onLeave(form.date)" class="warn" role="status">這天已請假，取消請假後才會安排新的打卡。</p>
+        <p v-else-if="!bulk && !shift && form.kind === 'weekly' && form.days.includes(weekday(store.me.today)) && form.start <= clock(store.now)" class="hint" role="status">今天的簽到時間已過，這個星期幾會從下週開始打卡。</p>
       </div>
       <fieldset class="stack tight" :aria-describedby="error && field === 'project' ? id : undefined">
         <legend>計畫</legend>

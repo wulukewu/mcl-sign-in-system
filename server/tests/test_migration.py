@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from app.db import SCHEMA_V1, VERSION, Database
+from app.db import PROJECTS_V2, SCHEMA_V1, VERSION, Database
 from app.job_rules import upcoming_jobs
 
 
@@ -47,6 +47,25 @@ def test_v1_upgrade_preserves_account_without_guessing_in_progress_project(tmp_p
     assert signout["project_preview"] is None and signout["project_error"]
     assert db.one("PRAGMA integrity_check")["integrity_check"] == "ok"
     assert db.all("PRAGMA foreign_key_check") == []
+
+
+def test_upgrade_does_not_treat_existing_password_as_a_temporary_password(tmp_path):
+    path = tmp_path / "v2.db"
+    old = sqlite3.connect(path)
+    old.executescript(SCHEMA_V1 + PROJECTS_V2 + "PRAGMA user_version = 2;")
+    with old:
+        old.execute(
+            "INSERT INTO users (username, password_hash, created_at, project_mode, project, content)"
+            " VALUES ('worker', 'existing', 0, 'exact', '圖書館', '還書')"
+        )
+        old.execute("INSERT INTO sessions VALUES ('existing-session', 1, 2147483647)")
+    old.close()
+    db = Database(path)
+    user = db.user(1)
+    assert user["password_hash"] == "existing" and user["reset_expires_at"] is None
+    assert (user["project_mode"], user["project"], user["content"]) == ("exact", "圖書館", "還書")
+    assert db.one("SELECT user_id FROM sessions WHERE token_hash = 'existing-session'")["user_id"] == 1
+    db.conn.close()
 
 
 def test_bad_upgrade_cannot_leave_half_applied_columns(tmp_path):

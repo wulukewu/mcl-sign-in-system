@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 
 from .attendance import DONE, attendance
@@ -54,6 +55,22 @@ class Scheduler:
     def rebuild(self, user_id: int) -> None:
         """Call after a user changes shifts, days off or the main switch."""
         self.plan(user_id)
+
+    @contextmanager
+    def editing_rules(self, user: dict):
+        """同一時段換計畫時，已發出的通知也不能控制新班。須在班表交易內使用。"""
+        reminders = self.db.all(
+            "SELECT * FROM jobs WHERE user_id = ? AND status = 'pending' AND reminded = 1",
+            user["id"],
+        )
+        before = {job["id"]: self.job_rule(job, user) for job in reminders}
+        yield
+        for job in reminders:
+            if before[job["id"]] == self.job_rule(job):
+                continue
+            # 改時間或刪班時，重排可能已經撤掉舊任務。
+            if self.db.run("DELETE FROM jobs WHERE id = ? AND status = 'pending'", job["id"]).rowcount:
+                self._schedule(user["id"], job["shift_id"], job["date"], job["action"], job["due_at"], None)
 
     def plan(self, user_id: int) -> None:
         user = self.db.user(user_id)
@@ -130,13 +147,10 @@ class Scheduler:
     def _schedule(self, user_id: int, shift_id: int, day: str, action: str, due: int, job: dict | None) -> None:
         if job:
             if _waiting(job) and job["due_at"] != due:
-                # A new start time cancels an unattempted dispatch. A recovered
-                # job at its original time keeps its snapshotted rule.
-                self.db.update(
-                    "jobs", job["id"], due_at=due, reminded=0, status="pending",
-                    project_mode=None, project=None, content=None,
-                )
-            return
+                # 新時段使用新編號，舊通知的跳過按鈕不能操作移動後的班次。
+                self._discard(job)
+            else:
+                return
         self.db.run(
             "INSERT OR IGNORE INTO jobs (user_id, shift_id, date, action, due_at, status)"
             " VALUES (?, ?, ?, ?, ?, 'pending')",
@@ -180,7 +194,7 @@ class Scheduler:
         )
         if not job:
             return None
-        self.db.update("jobs", job_id, status="skipped", message="你選擇跳過", finished_at=now())
+        self.db.update("jobs", job_id, status="skipped", message="你選擇跳過", finished_at=now(), **self.job_rule(job))
         if job["action"] == "signin":
             self._close_signout(job, "skipped", "同一班的簽到已跳過")
         return job
@@ -207,21 +221,28 @@ class Scheduler:
             or not self._started(signin, {row["id"] for row in self._open_signins(user_id)})
         ):
             return False
-        self.db.run(
-            "UPDATE jobs SET status = 'pending', message = '', finished_at = NULL"
-            " WHERE user_id = ? AND shift_id = ? AND date = ? AND status = 'skipped' AND due_at > ?",
-            user_id, job["shift_id"], job["date"], now(),
-        )  # fmt: skip
-        self.plan(user_id)
-        return bool(self.db.one("SELECT 1 FROM jobs WHERE id = ? AND status = 'pending'", job_id))
+        # 恢復時改用新編號和最新規則，以免先前的按鈕再次跳過已恢復的班次。
+        with self.db.transaction():
+            self.db.run(
+                "DELETE FROM jobs WHERE user_id = ? AND shift_id = ? AND date = ?"
+                " AND status = 'skipped' AND due_at > ?",
+                user_id, job["shift_id"], job["date"], now(),
+            )
+            self.plan(user_id)
+            return bool(self.db.one(
+                "SELECT 1 FROM jobs WHERE shift_id = ? AND date = ? AND action = ? AND status = 'pending'",
+                job["shift_id"], job["date"], job["action"],
+            ))
 
     def _close_signout(self, signin: dict, status: str, message: str) -> None:
         if signin["shift_id"] is None:
             return
+        rule = self.job_rule(signin)
         self.db.run(
-            "UPDATE jobs SET status = ?, message = ?, finished_at = ?"
+            "UPDATE jobs SET status = ?, message = ?, finished_at = ?, project_mode = ?, project = ?, content = ?"
             " WHERE user_id = ? AND shift_id = ? AND date = ? AND action = 'signout' AND status = 'pending'",
-            status, message, now(), signin["user_id"], signin["shift_id"], signin["date"],
+            status, message, now(), rule["project_mode"], rule["project"], rule["content"],
+            signin["user_id"], signin["shift_id"], signin["date"],
         )  # fmt: skip
 
     def start_manual(
@@ -256,6 +277,10 @@ class Scheduler:
     def open_projects(self, user_id: int) -> list[str]:
         return [row["resolved_project"] for row in self._open_signins(user_id) if row["resolved_project"]]
 
+    def has_open_signin(self, user_id: int) -> bool:
+        # 舊版班次可能沒有計畫名稱，仍要保護原本的登入身分。
+        return bool(self._open_signins(user_id))
+
     def worked_by_project(self, user_id: int, day: date | None = None) -> dict[str, int]:
         """Seconds this month, from completed pairs made by this system only."""
         first = (day or self.today()).replace(day=1)
@@ -265,18 +290,25 @@ class Scheduler:
     def worked_seconds(self, user_id: int, day: date | None = None) -> int:
         return sum(self.worked_by_project(user_id, day).values())
 
+    def open_seconds(self, user_id: int, current: int | None = None) -> int:
+        if current is None:
+            current = now()
+        return sum(max(0, current - row["finished_at"]) for row in self._open_signins(user_id))
+
     def _over_cap(self, user: dict, job: dict) -> str | None:
         if job["action"] != "signin" or not user["monthly_cap"]:
             return None
         shift = self.db.one("SELECT * FROM shifts WHERE id = ? AND user_id = ?", job["shift_id"], user["id"])
+        current = now()
         planned = 0
         if shift:
             day = date.fromisoformat(job["date"])
-            planned = self.epoch(day, shift["end"]) - self.epoch(day, shift["start"])
-        used = self.worked_seconds(user["id"])
+            # 已手動簽到、排程稍晚才執行時，不能再把班次開始至今的時間算一次。
+            planned = max(0, self.epoch(day, shift["end"]) - max(current, job["due_at"]))
+        used = self.worked_seconds(user["id"]) + self.open_seconds(user["id"], current)
         if used + planned > user["monthly_cap"] * 3600 or used >= user["monthly_cap"] * 3600:
             return (
-                f"本月已記錄 {used / 3600:.1f} 小時，加上這一班 {planned / 3600:.1f} 小時"
+                f"本月含未簽退時段已累計 {used / 3600:.1f} 小時，加上這一班 {planned / 3600:.1f} 小時"
                 f"會超過上限 {user['monthly_cap']} 小時，所以沒有簽到"
             )
         return None
@@ -300,16 +332,28 @@ class Scheduler:
 
     def recover(self) -> None:
         """Only queued, unattempted scheduled jobs are safe to resume."""
-        self.db.run(
+        # v2 手動操作在排隊時就有計畫規則。還沒進入瀏覽器就重啟，
+        # 不重送，也不能用這次取消作廢先前已確認的簽到。
+        cancelled = self.db.all(
+            "UPDATE jobs SET status = 'failed', code = 'not_started', finished_at = ?,"
+            " message = '等候執行時伺服器重啟，這次操作未送出'"
+            " WHERE status IN ('pending', 'running') AND shift_id IS NULL"
+            " AND attempts = 0 AND project_mode IS NOT NULL RETURNING *",
+            now(),
+        )
+        interrupted = self.db.all(
             "UPDATE jobs SET status = 'failed', code = 'restart', finished_at = ?,"
             " message = '執行到一半時伺服器重啟，請到人事系統確認'"
             " WHERE status IN ('pending', 'running') AND (shift_id IS NULL OR attempts > 0"
-            " OR (status = 'running' AND action = 'signin' AND project_mode IS NULL))",
+            " OR (status = 'running' AND action = 'signin' AND project_mode IS NULL)) RETURNING *",
             now(),
         )
         self.db.run("UPDATE jobs SET status = 'pending' WHERE status = 'running'")
         for row in self.db.all("SELECT DISTINCT user_id FROM jobs WHERE status = 'pending'"):
             self.plan(row["user_id"])
+        for job in cancelled + interrupted:
+            if job["action"] not in READ_ONLY:
+                self._spawn(self.notifier.result(self.db.user(job["user_id"]), job))
 
     async def loop(self) -> None:
         self.recover()
@@ -374,9 +418,13 @@ class Scheduler:
             "SELECT 1 FROM jobs WHERE id = ? AND status = ?", job["id"], job["status"]
         ):
             return  # deleted, rescheduled or already closed while waiting
-        self.db.update(
-            "jobs", job["id"], status=status, code=code, message=message, finished_at=now(), **extra
-        )
+        finished = now()
+        if job["action"] not in READ_ONLY and status in DONE and (
+            datetime.fromtimestamp(finished, self.config.tz).date().isoformat() != job["date"]
+        ):
+            status, code = "failed", "unverified"
+            message = "人事系統回讀時已跨日，無法確認工時歸屬，請核對兩天的紀錄，勿重複打卡"
+        self.db.update("jobs", job["id"], status=status, code=code, message=message, finished_at=finished, **extra)
         if job["action"] not in READ_ONLY:
             # Includes failed sign-ins and early manual sign-outs. Reconcile
             # immediately so the panel and queued tasks cannot see an orphan.
@@ -423,10 +471,6 @@ class Scheduler:
             return self._finish(job, "failed", "no_credentials", "還沒有填 Portal 登入資料")
         if user["cred_error"] and job["action"] != "check":
             return self._finish(job, "failed", "credentials", f"登入資料待更新：{user['cred_error']}")
-        capped = self._over_cap(user, job)
-        if capped:
-            self._close_signout(job, "capped", "同一班沒有簽到")
-            return self._finish(job, "capped", "capped", capped)
         try:
             creds = self.vault.open(user["cred_blob"])
         except ValueError as exc:
@@ -438,6 +482,11 @@ class Scheduler:
         mode, project = rule["project_mode"], rule["project"]
         resolved = None
         for attempt in range(1, self.config.max_attempts + 1):
+            # 等待重試期間可以改班或降低上限，每次開始前都要重算。
+            capped = self._over_cap(user if attempt == 1 else self.db.user(user["id"]), job)
+            if capped:
+                self._close_signout(job, "capped", "同一班沒有簽到")
+                return self._finish(job, "capped", "capped", capped)
             log.info("job %s: %s, attempt %s", job["id"], job["action"], attempt)
             # Persist the attempt *before* entering the browser: after a crash
             # we cannot know whether the remote system accepted a submission.
