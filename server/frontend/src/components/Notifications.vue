@@ -4,9 +4,11 @@ import { api, change, confirmAction, refresh, store } from '../store'
 import { useSettings } from '../useSettings'
 import { useTask } from '../useTask'
 
-defineProps({ setup: Boolean })
+const props = defineProps({ setup: Boolean })
+const emit = defineEmits(['done'])
 const me = computed(() => store.me)
 const url = ref('')
+const hookField = ref(null)
 const code = ref('')
 const expires = ref(0)
 const tested = ref(false)
@@ -16,6 +18,7 @@ const lead = field('lead_minutes')
 const success = field('notify_success')
 const { busy, error, run } = useTask()
 watch(url, value => {
+  error.value = ''
   tested.value = false
   if (value) hookSaved.value = false
 })
@@ -58,7 +61,14 @@ function sendTest() {
   })
 }
 function save() {
-  run(() => saveSettings('已儲存通知偏好'))
+  if (props.setup && url.value) {
+    hookField.value.focus()
+    return
+  }
+  run(async () => {
+    await saveSettings()
+    if (props.setup && store.me && !store.offline) emit('done')
+  })
 }
 </script>
 
@@ -84,8 +94,9 @@ function save() {
         <h3>頻道通知</h3>
         <span v-if="me.has_webhook" class="status muted"><Icon name="lock" :size="15" />已設定</span>
       </div>
-      <label>Webhook 網址<input v-model.trim="url" type="password" :disabled="busy" required maxlength="300" autocomplete="off" :placeholder="me.has_webhook ? '輸入新網址以取代原設定' : '貼上 Discord Webhook 網址'" /></label>
-      <small v-if="url" id="save-hook-first" role="status">請先儲存新網址，再送出測試通知。</small>
+      <label>Webhook 網址<input ref="hookField" v-model.trim="url" type="password" :disabled="busy" required maxlength="300" autocomplete="off"
+        :aria-describedby="url ? 'save-hook-first' : undefined" :placeholder="me.has_webhook ? '貼上新網址' : '貼上網址'" /></label>
+      <small v-if="url" id="save-hook-first" role="status">{{ setup ? '請先儲存或清空網址，再完成設定。' : '請先儲存新網址，再送出測試通知。' }}</small>
       <small v-else-if="hookSaved && me.has_webhook" class="good" role="status">已儲存 Webhook</small>
       <div class="actions">
         <button :disabled="busy">{{ me.has_webhook ? '更新' : '儲存' }} Webhook</button>
@@ -103,7 +114,16 @@ function save() {
         <small id="lead-hint">填 0 不提前通知。未跳過就照常打卡。</small>
       </label>
       <label class="check"><input v-model="success" type="checkbox" :disabled="busy" />打卡成功也通知我</label>
-      <div class="actions"><button :class="{ primary: !setup }" :disabled="busy || !dirty">{{ dirty ? '儲存通知偏好' : '通知偏好已儲存' }}</button></div>
+      <button v-if="setup" class="primary finish" :disabled="busy">
+        {{ dirty ? '儲存偏好並完成設定' : me.has_webhook || me.has_discord ? '完成設定，前往總覽' : '暫不設定通知，前往總覽' }}<Icon name="right" />
+      </button>
+      <div v-else class="actions" aria-live="polite">
+        <button class="primary" :disabled="busy || !dirty">{{ dirty ? '儲存通知偏好' : '通知偏好已儲存' }}</button>
+      </div>
     </form>
   </section>
 </template>
+
+<style scoped>
+.finish { white-space: normal; text-wrap: balance; }
+</style>

@@ -64,7 +64,13 @@ def test_existing_account_can_load_choose_and_save_work_settings(panel, site):
         expect(page.get_by_role("radio", name="教學計畫")).to_be_checked(timeout=30000)
         page.get_by_role("radio", name="研究計畫").check()
         page.get_by_label("工作內容", exact=True).fill("儀器維護")
-        page.get_by_label("每月時數上限").fill("42")
+        cap = page.get_by_label("每月時數上限")
+        cap.fill("301")
+        page.get_by_text("工作內容與每月上限", exact=True).click()
+        expect(cap).to_be_hidden()
+        page.get_by_role("button", name="儲存打卡設定").click()
+        expect(cap).to_be_focused()
+        cap.fill("42")
         page.get_by_role("button", name="儲存打卡設定").click()
         expect(page.get_by_text("已儲存：固定「研究計畫」")).to_be_visible()
         page.reload()
@@ -76,6 +82,79 @@ def test_existing_account_can_load_choose_and_save_work_settings(panel, site):
         browser.close()
 
 
+def test_finish_setup_saves_preferences_before_leaving(panel):
+    url, invite = panel
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": 375, "height": 740})
+        api = page.request
+        assert api.post(f"{url}/api/register", data={
+            "username": "assistant", "password": PASSWORD, "invite": invite,
+        }).ok
+        assert api.put(f"{url}/api/credentials", data={"mode": "cookies", "cookies": "remember=1"}).ok
+        assert api.post(f"{url}/api/shifts", data={"weekday": 1, "start": "09:00", "end": "11:00"}).ok
+        page.goto(f"{url}/#setup/notify")
+        lead = page.get_by_label("提前通知")
+        lead.fill("35")
+        page.get_by_label("打卡成功也通知我").uncheck()
+        finish = page.get_by_role("button", name="儲存偏好並完成設定")
+        hook = page.get_by_label("Webhook 網址")
+        hook.fill("unfinished")
+        finish.click()
+        expect(hook).to_be_focused()
+        hook.clear()
+
+        assert api.put(f"{url}/api/settings", data={"lead_minutes": 15}).ok
+        with page.expect_response("**/api/settings") as conflict:
+            finish.click()
+        assert conflict.value.status == 409
+        expect(lead).to_have_value("35")
+        page.reload()
+        expect(lead).to_have_value("15")
+        lead.fill("35")
+        page.get_by_label("打卡成功也通知我").uncheck()
+        finish.press("Enter")
+        expect(page.get_by_role("heading", name="今日總覽")).to_be_visible()
+        saved = api.get(f"{url}/api/me").json()
+        assert saved["lead_minutes"] == 35 and not saved["notify_success"]
+        assert not saved["has_webhook"]
+        browser.close()
+
+
+def test_member_filter_reflows_and_reaches_last_status_on_a_small_screen(panel):
+    url, invite = panel
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": 320, "height": 568}, has_touch=True, is_mobile=True)
+        assert page.request.post(f"{url}/api/register", data={
+            "username": "library", "password": PASSWORD, "invite": invite,
+        }).ok
+        page.goto(f"{url}/#admin")
+        search = page.get_by_role("searchbox", name="搜尋成員帳號")
+        status = page.get_by_label("篩選成員狀態")
+        expect(status).to_be_visible()
+        page.evaluate("document.documentElement.style.fontSize = '24px'")
+        search.fill("libr")
+        field = search.bounding_box()
+        assert field["y"] + field["height"] <= status.bounding_box()["y"]
+        status.evaluate("s => s.scrollIntoView({block: 'center'})")
+        status.tap()
+        page.keyboard.press("End")
+        last = status.locator('option[value="disabled"]')
+        expect(last).to_be_in_viewport(ratio=1)
+        box = last.bounding_box()
+        page.touchscreen.tap(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        expect(status).to_have_value("disabled")
+        expect(page.get_by_role("heading", name="成員 0 / 1 人")).to_be_visible()
+        page.get_by_role("button", name="顯示全部成員").tap()
+        expect(search).to_be_focused()
+        expect(search).to_have_value("")
+        expect(status).to_have_value("all")
+        expect(page.get_by_role("heading", name="成員 1 人")).to_be_visible()
+        expect(page.get_by_text("自己", exact=True)).to_be_visible()
+        browser.close()
+
+
 def test_shift_hours_and_clock_edits_save_the_same_minutes(panel):
     url, invite = panel
     with sync_playwright() as pw:
@@ -84,7 +163,8 @@ def test_shift_hours_and_clock_edits_save_the_same_minutes(panel):
         assert page.request.post(f"{url}/api/register", data={
             "username": "worker", "password": PASSWORD, "invite": invite,
         }).ok
-        page.goto(f"{url}/#schedule")
+        page.goto(f"{url}/#home")
+        page.get_by_role("link", name="排班", exact=True).click()
 
         def button(name):
             return page.get_by_role("button", name=name, exact=True)
@@ -100,6 +180,12 @@ def test_shift_hours_and_clock_edits_save_the_same_minutes(panel):
         expect(hours).to_have_value("5")
         hours.fill("3.5")
         expect(end).to_have_value("12:30")
+        page.go_back()
+        expect(page.get_by_role("button", name="放棄並離開")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(dialog).to_have_count(1)
+        expect(hours).to_have_value("3.5")
+        expect(page).to_have_url(f"{url}/#schedule")
         start.fill("09:15")
         expect(end).to_have_value("12:45")
         expect(dialog.get_by_text("09:15–12:45", exact=True)).to_be_visible()

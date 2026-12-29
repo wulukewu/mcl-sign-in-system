@@ -127,7 +127,7 @@ main:focus { outline: none; }
 .grow { flex: 1; min-width: 0; }
 .stack > *, .panel > *, .welcome > *, .spread > *, .actions > *, .page-title > *, .pair > * { min-width: 0; }
 .cols { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(312px, 1fr); gap: var(--gap); align-items: start; }
-.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr)); gap: 14px; }
 .rule { padding-top: 20px; border-top: 1px solid var(--hair); }
 .status { display: inline-flex; gap: 6px; flex-wrap: nowrap; white-space: nowrap; font-size: .875rem; font-weight: 600; }
 .tag { font-size: .8125rem; padding: 3px 9px; background: var(--raised); border-radius: 6px; white-space: nowrap; }
@@ -217,6 +217,30 @@ input, textarea, select {
   line-height: 1.45;
   font-weight: 400;
 }
+.select-field { position: relative; display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.select-field select {
+  appearance: none;
+  padding-inline-end: 38px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.select-field::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  top: 50%;
+  right: 16px;
+  width: 9px;
+  height: 9px;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  transform: translateY(-70%) rotate(45deg);
+}
+.select-field:focus-within::after { border-color: var(--violet); }
+@media (forced-colors: active) {
+  .select-field select { appearance: auto; padding-inline-end: 12px; }
+  .select-field::after { display: none; }
+}
 textarea { resize: vertical; }
 ::placeholder { color: var(--muted); opacity: .9; }
 input[type="date"], input[type="time"] { padding-inline: 9px; }
@@ -233,7 +257,7 @@ input[aria-invalid="true"] { border-color: var(--red); }
 /* Navigation */
 .mast { background: color-mix(in srgb, var(--bg) 70%, transparent); border-bottom: 1px solid var(--hair); }
 .mast-inner, .account { display: flex; align-items: center; }
-.mast-inner { min-height: 74px; gap: clamp(20px, 5vw, 72px); }
+.mast-inner { min-height: 74px; gap: clamp(20px, 5vw, 72px); container-type: inline-size; }
 .brand { flex: none; color: var(--ink); white-space: nowrap; font-size: 1.25rem; font-weight: 800; letter-spacing: .045em; gap: 10px; }
 .brand img { transform-origin: 50% 80%; }
 .main-nav {
@@ -269,7 +293,7 @@ input[aria-invalid="true"] { border-color: var(--red); }
 .theme-switch .hidden { opacity: 0; transform: rotate(-70deg) scale(.55); }
 .account { margin-left: auto; gap: 6px; color: var(--muted); min-width: 0; }
 .profile { gap: 10px; min-width: 0; color: var(--ink); }
-.profile span { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 50%; background: var(--lavender); color: var(--violet); }
+.profile span { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 50%; background: var(--lavender); color: var(--violet); line-height: 1; font-size: min(.9375rem, 22px); }
 .profile span::after { content: attr(data-initial); }
 .profile b { max-width: 12ch; font-size: .875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .profile::before { content: ""; margin-right: 8px; width: 1px; height: 22px; background: var(--hair); }
@@ -305,6 +329,17 @@ dialog > .spread { margin-bottom: 18px; }
 dialog h2 { flex: 1; min-width: 0; }
 dialog p { font-size: .9375rem; }
 dialog .end { padding-top: 6px; }
+/* 長表單只捲動內容；短到放不下標題和按鈕時，仍可捲動整個視窗。 */
+dialog.pinned[open], .pinned > .stack { display: flex; flex-direction: column; }
+.pinned > .spread, .pinned > .end { flex: none; }
+.pinned > .stack { min-height: 0; }
+.pinned > .modal-scroll {
+  min-height: 96px;
+  overflow-y: auto;
+  padding: 6px;
+  margin: -6px -6px 10px;
+  scroll-padding-block: 8px;
+}
 
 @media (hover: hover) {
   button:hover:not(:disabled) { border-color: var(--violet); }
@@ -322,6 +357,14 @@ dialog .end { padding-top: 6px; }
   .profile b, .profile::before { display: none; }
   .account { gap: 0; }
 }
+@media (min-width: 741px) {
+  .profile { min-width: 44px; }
+  @container (max-width: 32rem) {
+    .brand { font-size: min(1.25rem, 4.5cqi); }
+    .main-nav a { padding-inline: 1cqi; font-size: min(1rem, 3.5cqi); }
+    .main-nav .icon { display: none; }
+  }
+}
 @media (max-width: 740px) {
   :root { --gap: 16px; }
   html { scroll-padding-block: 16px calc(88px + env(safe-area-inset-bottom)); }
@@ -331,6 +374,12 @@ dialog .end { padding-top: 6px; }
   .profile b { display: block; max-width: 14ch; }
   .profile span { display: none; }
   .profile { min-height: 44px; padding-inline: 4px; }
+  @container (max-width: 15rem) {
+    .brand { font-size: min(1.125rem, 8cqi); }
+    .profile { min-width: 44px; }
+    .profile b { display: none; }
+    .profile span { display: grid; }
+  }
   .panel { padding-block: 20px calc(96px + env(safe-area-inset-bottom)); }
   .panel.onboarding { padding-block: 14px 32px; }
   .onboarding .stack { gap: 12px; }
@@ -359,7 +408,6 @@ dialog .end { padding-top: 6px; }
   :root { --gutter: 12px; --pad: 14px; }
   .actions { gap: 6px; }
   button { padding-inline: 11px; }
-  .pair { grid-template-columns: minmax(0, 1fr); }
   .notice { padding-inline: 12px; gap: 6px 10px; }
   .notice > .grow { flex-basis: 190px; }
   .notice > .grow + :is(a,button) { margin-left: 29px; }

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api, clock, confirmAction, stamp, store, toast } from '../store'
 import { useTask } from '../useTask'
 import Modal from '../components/Modal.vue'
@@ -8,6 +8,7 @@ defineProps({ section: String })
 const data = ref(null)
 const note = ref('')
 const inviteField = ref(null)
+const inviteFeedback = ref('')
 const secret = ref(null)
 const member = ref(null)
 const filter = ref('all')
@@ -79,17 +80,23 @@ onUnmounted(() => clearInterval(timer))
 watch(() => member.value?.id, () => (error.value = ''))
 
 function invite() {
+  if (!store.toast?.bad) store.toast = null
+  inviteFeedback.value = ''
   run(async () => {
     await api('POST', '/admin/invites', { note: note.value })
     note.value = ''
     await load()
-    toast('已建立邀請連結')
+    inviteFeedback.value = '已建立邀請連結'
+    await nextTick()
+    if (document.activeElement === document.body) inviteField.value?.focus()
   })
 }
 async function copy(text) {
+  error.value = ''
+  inviteFeedback.value = ''
   try {
     await navigator.clipboard.writeText(text)
-    toast('已複製邀請連結')
+    inviteFeedback.value = '已複製邀請連結'
   } catch {
     error.value = '瀏覽器未開放複製，請手動選取連結。'
   }
@@ -97,9 +104,12 @@ async function copy(text) {
 async function revoke(i) {
   if (!await confirmAction('撤銷邀請？', `「${i.note || '未命名'}」的連結會立即失效。`, '撤銷邀請', true)) return
   run(async () => {
+    inviteFeedback.value = ''
     await api('DELETE', `/admin/invites/${i.code}`)
     await load()
-    toast('已撤銷邀請')
+    inviteFeedback.value = '已撤銷邀請'
+    await nextTick()
+    if (document.activeElement === document.body) inviteField.value?.focus()
   })
 }
 async function manage(action) {
@@ -125,7 +135,11 @@ async function manage(action) {
     else await api('DELETE', base, { expected })
     member.value = null
     await load()
-    if (action !== 'reset') toast(`${username}：已${verb}`)
+    if (action !== 'reset') {
+      toast(`${username}：已${verb}`)
+      await nextTick()
+      if (document.activeElement === document.body) searchField.value?.focus()
+    }
   })
 }
 </script>
@@ -153,21 +167,23 @@ async function manage(action) {
     <div class="cols admin">
       <section class="surface pad members">
         <div class="spread">
-          <h2>成員 <small>{{ data.users.length }} 人</small></h2>
+          <h2>成員 <small><template v-if="filter !== 'all' || search.trim()">{{ shown.length }} / </template>{{ data.users.length }} 人</small></h2>
           <button class="pick compact" :aria-pressed="filter === 'help'" @click="filter = filter === 'help' ? 'all' : 'help'">
             <Icon :name="helpCount ? 'alert' : 'check'" :class="helpCount ? 'warn' : 'good'" :size="16" />需協助 {{ helpCount }}
           </button>
         </div>
         <div class="member-filters">
           <input ref="searchField" v-model="search" type="search" placeholder="搜尋帳號" aria-label="搜尋成員帳號" />
-          <select v-model="filter" aria-label="篩選成員狀態">
-            <option value="all">全部狀態</option>
-            <option value="help">需協助</option>
-            <option value="project">計畫異常</option>
-            <option value="punch">打卡異常</option>
-            <option value="pending">待設定</option>
-            <option v-for="([label], key) in schedules" :key="key" :value="key">{{ label }}</option>
-          </select>
+          <span class="select-field">
+            <select v-model="filter" aria-label="篩選成員狀態">
+              <option value="all">全部狀態</option>
+              <option value="help">需協助</option>
+              <option value="project">計畫異常</option>
+              <option value="punch">打卡異常</option>
+              <option value="pending">待設定</option>
+              <option v-for="([label], key) in schedules" :key="key" :value="key">{{ label }}</option>
+            </select>
+          </span>
         </div>
         <p class="hint">需協助包含設定異常，或近 7 天最後一次打卡異常。計畫依上次讀取的清單判斷。</p>
         <p class="sr-only" role="status">顯示 {{ shown.length }} 位成員</p>
@@ -202,11 +218,12 @@ async function manage(action) {
       <section class="surface pad stack invitations">
         <h2>邀請成員</h2>
         <form class="stack tight" @submit.prevent="invite">
-          <label>邀請備註（選填）<input ref="inviteField" v-model.trim="note" maxlength="50" placeholder="給誰的邀請？" /></label>
+          <label>邀請備註（選填）<input ref="inviteField" v-model.trim="note" :readonly="busy" maxlength="50" placeholder="給誰的邀請？" @input="inviteFeedback = ''" /></label>
           <small>每個連結限用一次，7 天後失效。</small>
           <button class="primary" :disabled="busy"><Icon name="plus" />建立邀請連結</button>
         </form>
         <p v-if="error && !member" class="error" role="alert">{{ error }}</p>
+        <p v-else-if="inviteFeedback" class="good" role="status">{{ inviteFeedback }}</p>
         <ul v-if="data.invites.length">
           <li v-for="i in [...data.invites].reverse()" :key="i.code" class="stack tight rule">
             <b>{{ i.note || '未命名' }}</b>
@@ -243,15 +260,47 @@ async function manage(action) {
 </template>
 
 <style>
-.health { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: var(--pad); }
+.health { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: var(--pad); container-type: inline-size; }
 .health div + div { padding-left: 12%; border-left: 1px solid var(--hair); }
 .health h2 { font-size: .875rem; font-weight: 500; color: var(--muted); margin-bottom: 6px; }
 .health .status { font-size: 1rem; }
+@container (max-width: 540px) or (max-width: 21rem) {
+  .health div { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 2px 10px; justify-content: space-between; align-items: center; }
+  .health div + div { padding: 12px 0 0; border: 0; }
+  .health h2 { margin-bottom: 0; }
+}
 .invite-jump { display: none; }
 .members .spread { margin-bottom: 12px; }
-.member-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(7.5rem, 32%); gap: 10px; }
+.member-filters { display: flex; flex-wrap: wrap; gap: 10px; }
+.member-filters input { flex: 3 1 8rem; }
+.member-filters .select-field { flex: 1 1 7.5rem; }
+/* 保留原生選取與鍵盤操作；支援樣式化選單時，長清單在視窗內捲動。 */
+@media (forced-colors: none) {
+  @supports (appearance: base-select) {
+    .member-filters .select-field select, .member-filters select::picker(select) { appearance: base-select; }
+    .member-filters select::picker-icon { display: none; }
+    .member-filters select::picker(select) {
+      margin-block: 6px;
+      padding: 4px;
+      max-height: min(26rem, 50dvh - 1rem);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scroll-padding-block: 4px;
+      scrollbar-width: thin;
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--control);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+    }
+    .member-filters option { min-height: 44px; padding: 8px; border-radius: 8px; }
+    .member-filters option:checked { color: var(--violet); background: var(--lavender); }
+    .member-filters option:not(:checked):hover { background: var(--raised); }
+    .member-filters option:focus-visible { outline: 1px solid var(--violet); outline-offset: -1px; }
+  }
+}
 .members > .hint { margin-block: 12px 16px; text-wrap: pretty; }
-.members li { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) 44px; gap: 12px; padding-block: 14px; border-top: 1px solid var(--hair); }
+.members li { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(44px, max-content); gap: 12px; padding-block: 14px; border-top: 1px solid var(--hair); }
 .member-schedule { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
 .member-status { display: flex; flex-wrap: wrap; gap: 6px 12px; }
 .member-status .status { white-space: normal; }
@@ -262,11 +311,7 @@ async function manage(action) {
   .invite-jump { display: inline-flex; }
 }
 @media (max-width: 620px) {
-  .health { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .health div { display: flex; justify-content: space-between; align-items: center; }
-  .health div + div { padding-left: 0; border: 0; }
-  .health h2 { margin: 0; }
-  .members li { grid-template-columns: minmax(0, 1fr) 44px; gap: 6px; }
+  .members li { grid-template-columns: minmax(0, 1fr) minmax(44px, max-content); gap: 6px; }
   .members li > :last-child { grid-area: 1 / 2; align-self: start; }
   .members .self { line-height: 44px; }
   .member-id { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }

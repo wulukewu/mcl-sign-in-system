@@ -34,6 +34,32 @@ export function ruleLabel({ mode, project }) {
 
 // Keep the HumanSys order and every duplicate, including whitespace variants.
 export const projectKey = name => name.replace(/\s+/gu, '')
+
+// 原生選單在手機上可能只顯示前幾字。長名稱開頭相同時，先列出差異，再保留全名。
+export function projectLabels(names) {
+  // 只在副本排序：最相似的前綴一定出現在相鄰兩項，不改動人事系統的順序。
+  const rows = [...new Set(names.map(projectKey))].sort().map(key => ({ key, chars: [...key], shared: 0 }))
+  for (let i = 1; i < rows.length; i++) {
+    const a = rows[i - 1], b = rows[i]
+    let length = 0
+    while (length < a.chars.length && a.chars[length] === b.chars[length]) length++
+    a.shared = Math.max(a.shared, length)
+    b.shared = length
+  }
+  const hints = new Map()
+  for (const { key, chars, shared } of rows) {
+    if (shared < 6 || chars.length <= 10) continue
+    const start = Math.min(shared, chars.length - 4)
+    hints.set(key, chars.slice(start, start + 4).join(''))
+  }
+  const labels = new Map()
+  for (const name of names) {
+    const hint = hints.get(projectKey(name))
+    if (hint) labels.set(name, `${hint} · ${name}`)
+  }
+  return labels
+}
+
 export function projectRows(names) {
   const counts = new Map()
   const rows = []

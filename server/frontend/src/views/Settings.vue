@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { api, store, toast } from '../store'
 import { useTask } from '../useTask'
 import Portal from '../components/Portal.vue'
@@ -17,6 +17,10 @@ const issues = computed(() => ({
 }))
 const pass = reactive({ current: '', new: '' })
 const { busy, error, run } = useTask()
+watch(selected, () => {
+  Object.assign(pass, { current: '', new: '' })
+  error.value = ''
+})
 function update() {
   run(async () => {
     await api('PUT', '/password', pass)
@@ -45,9 +49,9 @@ function update() {
       </section>
       <form v-else class="stack" @submit.prevent="update">
         <h2>變更面板密碼</h2>
-        <label>目前密碼<input v-model="pass.current" type="password" required autocomplete="current-password" maxlength="200" /></label>
+        <label>目前密碼<input v-model="pass.current" type="password" :disabled="busy" required autocomplete="current-password" maxlength="200" /></label>
         <label>新密碼
-          <input v-model="pass.new" type="password" required minlength="10" maxlength="200" autocomplete="new-password" aria-describedby="new-password" />
+          <input v-model="pass.new" type="password" :disabled="busy" required minlength="10" maxlength="200" autocomplete="new-password" aria-describedby="new-password" />
           <small id="new-password">至少 10 字，請勿使用 Portal 密碼。更新後會登出其他裝置。</small>
         </label>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -58,11 +62,11 @@ function update() {
 </template>
 
 <style scoped>
-.settings { display: grid; grid-template-columns: minmax(200px, 26%) minmax(0, 650px); gap: 34px; }
+.settings { display: grid; grid-template-columns: minmax(200px, 26%) minmax(0, 650px); gap: 34px; container-type: inline-size; }
 .sections { display: flex; flex-direction: column; gap: 6px; }
 .sections a {
   justify-content: start; gap: 14px; border-radius: 12px; padding: 15px 18px;
-  color: var(--muted); border-left: 3px solid transparent; white-space: nowrap;
+  color: var(--muted); border-left: 3px solid transparent; text-align: center; text-wrap: balance;
 }
 .sections a[aria-current] { color: var(--violet); background: var(--lavender); border-color: currentColor; }
 .sections .warn { margin-left: auto; }
@@ -74,5 +78,8 @@ function update() {
   .sections { display: grid; grid-template-columns: 1.2fr 1fr .8fr 1fr; gap: 3px; }
   .sections a { padding: 8px 0; gap: 5px; font-size: .8125rem; flex-direction: column; border-left: none; border-bottom: 2px solid transparent; position: relative; }
   .sections .warn { position: absolute; top: 4px; right: 0; width: 14px; }
+  @container (max-width: 17rem) {
+    .sections { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
 }
 </style>

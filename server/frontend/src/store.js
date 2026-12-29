@@ -3,6 +3,7 @@ import { reactive } from 'vue'
 export const store = reactive({
   me: null, jobs: null, schedule: null, ready: false, offline: '', expired: false,
   now: 0, toast: null, confirm: null, running: '', uncertain: '', test: null, syncing: false,
+  scheduleDraft: '',
 })
 
 let version = 0

@@ -301,7 +301,7 @@ async function toggleSkip(job) {
       <div v-for="([date, jobs], i) in days" :id="`agenda-${date}`" :key="date" class="agenda-day" :class="{ later: i > 0 && !expanded }">
         <h3><span>{{ dayOf(date) }}</span><small v-if="date === me.today" class="good">今天</small></h3>
         <ul>
-          <li v-for="job in jobs" :key="job.id">
+          <li v-for="job in jobs" :key="job.shift_id ? `${job.shift_id}:${job.action}` : job.id">
             <div class="grow slot">
               <div class="actions">
                 <span class="time" :class="{ strike: job.status === 'skipped' }">{{ clock(job.due_at) }}</span>
@@ -349,6 +349,7 @@ async function toggleSkip(job) {
 .dash-title .long { margin-left: -7px; }
 .dash-title .hint { padding: 4px 0 0 6px; font-size: 1rem; }
 .overview {
+  container-type: inline-size;
   display: grid; gap: var(--gap);
   grid-template-columns: minmax(0, 1.85fr) minmax(312px, 1fr);
   grid-template-areas: "dial month" "agenda recent";
@@ -391,7 +392,7 @@ async function toggleSkip(job) {
 }
 .inspect { margin: 5px 0 -6px -8px; }
 .last { color: var(--muted); font-size: .9375rem; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
-.last-result { display: flex; gap: 7px; align-items: center; }
+.last-result { display: flex; flex-wrap: wrap; gap: 4px 7px; align-items: center; }
 .last .time { color: var(--ink); }
 .last small { flex-basis: 100%; }
 .next {
@@ -491,7 +492,7 @@ async function toggleSkip(job) {
   .last, .current .hint, .current .status, .plan-toggle { font-size: .8125rem; }
   .last { display: grid; grid-template-columns: minmax(0, 1fr); }
   .agenda-day li { padding-left: 20px; }
-  .current .status { gap: 4px; }
+  .current .status { gap: 4px; white-space: normal; }
   .automation { padding-inline: 5px; }
   .month { gap: 9px; }
   .month .rule { margin-top: 3px; padding-top: 7px; gap: 5px; }
@@ -511,8 +512,12 @@ async function toggleSkip(job) {
   .plan-toggle { margin-bottom: 0; }
   .last { row-gap: 2px; }
   .next { padding-top: 9px; margin-top: 10px; gap: 4px; }
-  .current .status { white-space: normal; }
   .automation { font-size: .8125rem; padding-inline: 3px; }
   .dash-title button { padding-inline: 9px; }
+}
+@container (max-width: 17rem) {
+  .hero { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .hero .dial { width: 60%; max-width: 180px; }
+  .next { margin-top: 0; }
 }
 </style>

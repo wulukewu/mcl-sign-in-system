@@ -21,6 +21,9 @@ watch(() => props.section, section => {
 function proceed() {
   location.hash = '#setup/notify'
 }
+function finish() {
+  location.hash = '#home'
+}
 </script>
 
 <template>
@@ -38,16 +41,13 @@ function proceed() {
         <ShiftForm setup @saved="proceed" />
         <a v-if="store.schedule.shifts.length" href="#setup/notify">沿用目前班表，前往通知設定<Icon name="right" /></a>
       </template>
-      <template v-else>
-        <Notifications setup />
-        <a class="button primary" href="#home">{{ store.me.has_webhook || store.me.has_discord ? '完成設定' : '暫不設定通知' }}，前往總覽<Icon name="right" /></a>
-      </template>
+      <Notifications v-else setup @done="finish" />
     </div>
   </div>
 </template>
 
 <style scoped>
-.setup { width: min(100%, 610px); margin-inline: auto; }
+.setup { width: min(100%, 610px); margin-inline: auto; container-type: inline-size; }
 .steps { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
 .steps li { display: flex; gap: 9px; align-items: center; font-size: .9375rem; white-space: nowrap; color: var(--muted); }
 .steps li:not(:last-child) { flex: 1; }
@@ -64,5 +64,11 @@ function proceed() {
   .steps, .steps li { gap: 6px; }
   .steps li { font-size: .875rem; }
   .steps span { width: 25px; height: 25px; }
+}
+@container (max-width: 14rem) {
+  .steps { display: grid; grid-template-columns: 2fr 1fr 1fr; align-items: start; }
+  .steps li { flex-direction: column; text-align: center; white-space: normal; text-wrap: balance; }
+  .steps li::after { display: none; }
+  .steps span { width: 1.25rem; height: 1.25rem; }
 }
 </style>

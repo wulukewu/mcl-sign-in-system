@@ -26,6 +26,11 @@ const proceed = computed(() => props.setup && canSchedule(me.value, draft.value)
 const showSchedule = computed(() => ready.value && !disabled.value && !dirty.value
   && (props.setup || !store.schedule.shifts.length))
 
+function revealInvalid(event) {
+  const section = event.target.closest('details')
+  if (section) section.open = true
+}
+
 function save(fixed) {
   if (disabled.value || draft.value?.invalid) return
   run(async () => {
@@ -42,7 +47,7 @@ function save(fixed) {
 </script>
 
 <template>
-  <form class="stack" :aria-busy="busy" @submit.prevent="save()">
+  <form class="stack" :aria-busy="busy" @invalid.capture="revealInvalid" @submit.prevent="save()">
     <ProjectPicker v-model="rule" :rows="rows" :draft="draft" :pristine="!dirty"
       :locked="disabled" :portal="portal" @fix="save" />
     <details v-if="!portal || setup" open>

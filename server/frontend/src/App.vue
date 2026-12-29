@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { api, clearSession, decide, refresh, store, tick, toast } from './store'
+import { api, clearSession, confirmAction, decide, refresh, store, tick, toast } from './store'
 import Modal from './components/Modal.vue'
 import Admin from './views/Admin.vue'
 import Auth from './views/Auth.vue'
@@ -32,6 +32,19 @@ function readHash() {
   hash.value = location.hash
   invite.value = new URLSearchParams(location.search).get('invite')
 }
+async function navigate() {
+  if (store.me && store.scheduleDraft && location.hash !== hash.value) {
+    if (store.confirm) return
+    const leave = await confirmAction('放棄未儲存的變更？', `離開後，這次填寫的${store.scheduleDraft}內容會消失。`, '放棄並離開', true)
+    if (!store.me) return
+    // hashchange 發生時網址已改變，取消離開要讓網址和仍在編輯的畫面一致。
+    if (!leave) {
+      if (location.hash !== hash.value) history.pushState(null, '', hash.value || location.pathname)
+      return
+    }
+  }
+  readHash()
+}
 watch([hash, () => store.me?.id], async () => {
   document.title = `${store.me ? pages[page.value][0] : '登入'} · 工讀打卡`
   await nextTick()
@@ -46,7 +59,7 @@ function onVisible() {
 onMounted(() => {
   tick()
   refresh()
-  addEventListener('hashchange', readHash)
+  addEventListener('hashchange', navigate)
   addEventListener('online', onVisible)
   document.addEventListener('visibilitychange', onVisible)
   timer = setInterval(tick, 1000)
@@ -55,7 +68,7 @@ onMounted(() => {
 onUnmounted(() => {
   clearInterval(timer)
   clearInterval(poll)
-  removeEventListener('hashchange', readHash)
+  removeEventListener('hashchange', navigate)
   removeEventListener('online', onVisible)
   document.removeEventListener('visibilitychange', onVisible)
 })

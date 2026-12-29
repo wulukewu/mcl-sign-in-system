@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { ACTIONS, punch, stamp, store } from '../store'
 import { projectRule } from '../jobs'
-import { projectRows } from '../projects'
+import { projectLabels, projectRows } from '../projects'
 import { useTask } from '../useTask'
 import JobNote from './JobNote.vue'
 import Modal from './Modal.vue'
@@ -24,7 +24,8 @@ const choices = computed(() => {
     const known = new Set(plans.map(p => p.key))
     for (const p of previous) if (!known.has(p.key)) plans.push({ ...p, missing: true })
   }
-  return plans.map(p => ({ ...p, open: opened.has(p.key), disabled: p.duplicate || p.tooLong }))
+  const labels = projectLabels(plans.map(p => p.name))
+  return plans.map(p => ({ ...p, label: labels.get(p.name) || p.name, open: opened.has(p.key), disabled: p.duplicate || p.tooLong }))
 })
 
 // Pin the exact choice and content on opening, even if a poll changes the defaults.
@@ -84,13 +85,15 @@ function submit() {
     </div>
     <template v-else>
       <label>本次計畫
-        <select v-model="project" aria-describedby="manual-plan manual-hint">
-          <option v-if="inspect && !preferred" :value="null">依預設規則查詢</option>
-          <option v-else disabled value="">請選擇計畫</option>
-          <option v-for="(p, i) in choices" :key="`${i}:${p.name}`" :value="p.name" :disabled="p.disabled">
-            {{ p.duplicate ? '同名，無法選擇 · ' : p.tooLong ? '超過 500 字 · ' : p.open ? '未簽退 · ' : '' }}{{ p.name }}
-          </option>
-        </select>
+        <span class="select-field">
+          <select v-model="project" aria-describedby="manual-plan manual-hint">
+            <option v-if="inspect && !preferred" :value="null">依預設規則查詢</option>
+            <option v-else disabled value="">請選擇計畫</option>
+            <option v-for="(p, i) in choices" :key="`${i}:${p.name}`" :value="p.name" :disabled="p.disabled">
+              {{ p.duplicate ? '同名，無法選擇 · ' : p.tooLong ? '超過 500 字 · ' : p.open ? '未簽退 · ' : '' }}{{ p.label }}
+            </option>
+          </select>
+        </span>
         <small v-if="me.projects_at">清單更新於 {{ stamp(me.projects_at) }}</small>
       </label>
       <p id="manual-plan" class="hint">
@@ -125,10 +128,12 @@ function submit() {
         <a v-else-if="noChoice || (!selected && me.project_error)" href="#settings/work">檢查計畫設定</a>
       </div>
     </template>
-    <div class="actions end">
-      <button ref="closeButton" autofocus @click="$emit('close')">{{ sent ? '關閉' : '取消' }}</button>
-      <button v-if="!sent" class="primary" :disabled="!!issue" @click="submit">{{ inspect ? '查詢狀態' : `確認${name}` }}</button>
-    </div>
+    <template #footer>
+      <div class="actions end">
+        <button ref="closeButton" autofocus @click="$emit('close')">{{ sent ? '關閉' : '取消' }}</button>
+        <button v-if="!sent" class="primary" :disabled="!!issue" @click="submit">{{ inspect ? '查詢狀態' : `確認${name}` }}</button>
+      </div>
+    </template>
   </Modal>
 </template>
 

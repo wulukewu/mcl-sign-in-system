@@ -11,6 +11,8 @@ const joining = ref(Boolean(invite))
 const resetting = ref(false)
 const replacement = ref('')
 const newPassword = ref(null)
+const inviteField = ref(null)
+const usernameField = ref(null)
 const form = reactive({ invite, username: '', password: '' })
 const { busy, error, run } = useTask()
 
@@ -33,12 +35,15 @@ function submit() {
     await refresh()
   })
 }
-function switchMode() {
+async function switchMode() {
   if (!resetting.value) joining.value = !joining.value
   resetting.value = false
   replacement.value = ''
   error.value = ''
   form.password = ''
+  await nextTick()
+  const target = joining.value ? inviteField : usernameField
+  target.value?.focus()
 }
 </script>
 
@@ -54,9 +59,9 @@ function switchMode() {
       <p v-else-if="joining" class="hint">這是中央大學工讀生的自架面板。請自訂一組面板帳密，註冊後再連結學校 Portal。</p>
       <p v-else class="hint">請用受邀註冊的面板帳密登入。<br>學校 Portal 帳密在登入後另行設定。</p>
       <p v-if="store.expired" class="warn" role="alert">登入已失效，請重新登入。</p>
-      <label v-if="joining">邀請碼<input v-model.trim="form.invite" required autocomplete="off" autocapitalize="none" /></label>
+      <label v-if="joining">邀請碼<input ref="inviteField" v-model.trim="form.invite" required autocomplete="off" autocapitalize="none" /></label>
       <label v-show="!resetting">面板帳號
-        <input v-model.trim="form.username" required autocomplete="username" autocapitalize="none" spellcheck="false"
+        <input ref="usernameField" v-model.trim="form.username" required autocomplete="username" autocapitalize="none" spellcheck="false"
           :maxlength="joining ? 32 : 100" :pattern="joining ? '[A-Za-z0-9_.\\-]{3,32}' : undefined" :aria-describedby="joining ? 'user-hint' : undefined" />
         <small v-if="joining" id="user-hint">3 至 32 字，限英文、數字和 _ . -</small>
       </label>

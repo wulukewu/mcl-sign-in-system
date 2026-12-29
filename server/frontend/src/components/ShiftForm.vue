@@ -1,8 +1,9 @@
 <script setup>
-import { computed, reactive, ref, useId, watch } from 'vue'
+import { computed, nextTick, reactive, ref, useId, watch } from 'vue'
 import { api, clock, dayOf, minutes, onLeave, refresh, store, toast, WEEKDAYS, weekday } from '../store'
 import { previewRule, projectRows, ruleLabel, savedRule } from '../projects'
 import { useTask } from '../useTask'
+import { useScheduleDraft } from '../useScheduleDraft'
 import ShiftRail from './ShiftRail.vue'
 
 const props = defineProps({ shift: Object, bulk: Boolean, setup: Boolean })
@@ -28,9 +29,17 @@ const form = reactive({
   contentMode: props.bulk ? 'keep' : props.shift?.content ? 'custom' : 'inherit',
   content: props.shift?.content || '',
 })
+const clearDraft = useScheduleDraft(form, '班次')
 const selected = computed(() => shifts.value.filter(s => form.ids.includes(s.id)))
 const inherited = computed(() => store.me.project_preview || ruleLabel(savedRule(store.me)))
 const choices = computed(() => projectRows(store.me.projects || []))
+const projectList = ref(null)
+watch(projectList, async list => {
+  if (!list) return
+  await nextTick()
+  const row = list.querySelector('input:checked')?.closest('label')
+  if (row) list.scrollTop = row.offsetTop - Math.max(0, (list.clientHeight - row.offsetHeight) / 2)
+})
 const chosen = computed(() => form.project && previewRule(
   { mode: 'exact', project: form.project }, choices.value, store.me.projects_at != null,
 ))
@@ -162,6 +171,7 @@ function save() {
       await api('POST', '/shifts/batch', { shifts: rows })
       await refresh()
       if (!store.me) return
+      clearDraft()
       toast(`已儲存 ${rows.length} 個班次`)
       emit('saved')
     } catch (err) {
@@ -267,7 +277,7 @@ function save() {
           </div>
         </template>
         <template v-if="form.projectMode === 'fixed'">
-          <div v-if="choices.length" class="shift-options" role="radiogroup" aria-label="固定計畫全名" tabindex="0"
+          <div v-if="choices.length" ref="projectList" class="shift-options" role="radiogroup" aria-label="固定計畫全名" tabindex="0"
             :aria-invalid="!!error && field === 'project'" :aria-describedby="error && field === 'project' ? id : undefined">
             <label v-for="(option, index) in choices" :key="`${index}:${option.name}`" class="check">
               <input type="radio" :name="`${id}-project`" :checked="chosen?.name === option.name"
@@ -318,9 +328,14 @@ function save() {
 
 <style scoped>
 .shift-form, .shift-form > fieldset { gap: 14px; }
-/* Keep the dialog title and actions in view without covering focused fields. */
+.shift-form { container-type: inline-size; }
+dialog .shift-form { display: flex; flex-direction: column; min-height: 0; }
 dialog .shift-form > fieldset {
-  max-height: max(160px, 100dvh - 170px - 2 * var(--pad));
+  position: relative;
+  /* fieldset 要有明確高度，內層才會隨彈性配置縮小並捲動。 */
+  height: 100dvh;
+  max-height: max-content;
+  min-height: 96px;
   overflow-y: auto;
   scroll-padding-block: 8px 24px;
   padding: 6px 6px 18px;
@@ -331,7 +346,7 @@ dialog .shift-form > fieldset {
     linear-gradient(var(--surface), var(--surface)) bottom / 100% 18px no-repeat local,
     radial-gradient(ellipse at bottom, var(--lavender), transparent 70%) bottom / 100% 14px no-repeat scroll;
 }
-dialog .shift-form > .end { padding-top: 10px; border-top: 1px solid var(--hair); }
+dialog .shift-form > .end { flex: none; padding-top: 10px; border-top: 1px solid var(--hair); }
 .shift-range { margin-right: auto; color: var(--violet); font-size: .9375rem; font-weight: 700; white-space: nowrap; }
 .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
 .days button { min-width: 44px; padding-inline: 0; position: relative; }
@@ -340,6 +355,7 @@ dialog .shift-form > .end { padding-top: 10px; border-top: 1px solid var(--hair)
 .hour-row button { padding-inline: 0; gap: 3px; }
 .hour-row input { padding-inline: 6px; font-variant-numeric: tabular-nums; }
 .shift-options {
+  position: relative;
   max-height: clamp(154px, 28dvh, 244px);
   overflow-y: auto;
   padding-inline: 8px;
@@ -357,17 +373,19 @@ dialog .shift-form > .end { padding-top: 10px; border-top: 1px solid var(--hair)
 .shift-options .spread { gap: 0 6px; }
 .shift-options .time { white-space: nowrap; }
 .shift-form .warn { color: var(--amber); }
-.shift-form .seg button { padding-inline: 6px; }
+.shift-form .seg button { padding-inline: 6px; white-space: normal; text-wrap: balance; }
+.shift-form .pair { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr)); }
 @media (max-width: 430px) {
   .days { grid-template-columns: repeat(4, 1fr); }
-  .shift-form .pair { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .shift-form .pair { gap: 8px; }
   .shift-form input[type="time"] { padding-inline: 5px; }
 }
-@media (max-width: 370px) {
-  .shift-range { font-size: .8125rem; }
-  .hour-row { gap: 4px; }
+@container (max-width: 20rem) {
+  .hour-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .hour-row input { grid-column: 1 / -1; }
+}
+@container (max-width: 17rem) {
+  .shift-range { font-size: .8125rem; flex-basis: 100%; }
   .hour-row button span { display: none; }
-  .hour-row input { appearance: textfield; }
-  .hour-row input::-webkit-inner-spin-button { appearance: none; }
 }
 </style>

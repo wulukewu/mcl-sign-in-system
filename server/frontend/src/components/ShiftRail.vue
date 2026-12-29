@@ -38,7 +38,12 @@ i {
   background: linear-gradient(100deg, var(--start-color, var(--arc)), var(--end-color, var(--violet)));
 }
 .preview .track { height: 9px; }
-.ticks { display: flex; justify-content: space-between; margin-top: 3px; font-size: .75rem; color: var(--muted); }
+.ticks {
+  display: grid; grid-template-columns: 1fr repeat(3, 2fr) 1fr; text-align: center;
+  margin-top: 3px; font-size: .75rem; color: var(--muted);
+}
+.ticks span:first-child { text-align: left; }
+.ticks span:last-child { text-align: right; }
 @media (prefers-reduced-motion: no-preference) {
   .preview i { transition: transform var(--settle); }
 }

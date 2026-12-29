@@ -15,11 +15,11 @@ const configure = ref(false)
 const locked = computed(() => busy.value || !!store.running)
 
 function clear() {
+  error.value = ''
   Object.assign(cred, { account: '', password: '', otp: '', cookies: '' })
 }
 function toggleEdit() {
   clear()
-  error.value = ''
   cred.mode = me.value.cred_mode
   editing.value = !editing.value
 }
@@ -79,8 +79,8 @@ async function remove() {
           </label>
         </template>
         <label v-else>Portal Cookie
-          <input v-model.trim="cred.cookies" type="password" :disabled="busy" required maxlength="16000" autocomplete="off" placeholder="key1=value1; key2=value2" aria-describedby="cookie-help" />
-          <small id="cookie-help">登入 Portal 時勾選「記住我」，再從瀏覽器開發者工具複製 Cookie。</small>
+          <input v-model.trim="cred.cookies" type="password" :disabled="busy" required maxlength="16000" autocomplete="off" placeholder="貼上 Cookie" aria-describedby="cookie-help" />
+          <small id="cookie-help">登入 Portal 時勾選「記住我」，再從瀏覽器開發者工具複製 Cookie，格式如 key1=value1; key2=value2。</small>
         </label>
         <p class="hint">資料加密保存，面板不再顯示。主機管理者仍可解密。</p>
         <p v-if="busy" class="loading accent" role="status"><Icon name="refresh" class="spin" />{{ saved ? '正在測試登入、讀取清單，不會打卡…' : '正在儲存…' }}</p>
@@ -101,3 +101,7 @@ async function remove() {
     <a v-if="!setup" href="#settings/work">打卡設定：計畫、工作內容與上限<Icon name="right" /></a>
   </section>
 </template>
+
+<style scoped>
+button[aria-controls="setup-work"] { white-space: normal; text-wrap: balance; }
+</style>
