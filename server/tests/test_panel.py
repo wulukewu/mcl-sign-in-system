@@ -43,3 +43,54 @@ def test_existing_account_can_load_choose_and_save_work_settings(panel, site):
         assert not site.opened_projects and not site.submissions
         assert not page_errors
         browser.close()
+
+
+def test_shift_hours_and_clock_edits_save_the_same_minutes(panel):
+    url, invite = panel
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": 320, "height": 720})
+        assert page.request.post(f"{url}/api/register", data={
+            "username": "worker", "password": PASSWORD, "invite": invite,
+        }).ok
+        page.goto(f"{url}/#schedule")
+
+        def button(name):
+            return page.get_by_role("button", name=name, exact=True)
+
+        dialog = page.get_by_role("dialog")
+        start = dialog.get_by_label("簽到時間", exact=True)
+        end = dialog.get_by_label("簽退時間", exact=True)
+        hours = dialog.get_by_label("每班時數")
+        button("新增班次").click()
+        button("週一").click()
+        button("週三").click()
+        button("5 小時").click()
+        expect(hours).to_have_value("5")
+        hours.fill("3.5")
+        expect(end).to_have_value("12:30")
+        start.fill("09:15")
+        expect(end).to_have_value("12:45")
+        button("加入排班").click()
+        expect(dialog).to_have_count(0)
+        page.reload()
+        expect(page.get_by_text("09:15–12:45", exact=True)).to_have_count(2)
+
+        button("整批調整").click()
+        button("統一時間").click()
+        expect(hours).to_have_value("3.5")
+        hours.clear()
+        expect(button("套用至 2 班")).to_be_disabled()
+        start.fill("20:30")
+        hours.fill("3.5")
+        expect(dialog.get_by_role("alert")).to_contain_text("不能跨日")
+        expect(button("套用至 2 班")).to_be_disabled()
+        hours.fill("1.25")
+        expect(end).to_have_value("21:45")
+        end.fill("21:50")
+        expect(hours).to_have_value("1.33")
+        button("套用至 2 班").click()
+        expect(dialog).to_have_count(0)
+        page.reload()
+        expect(page.get_by_text("20:30–21:50", exact=True)).to_have_count(2)
+        browser.close()

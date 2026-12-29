@@ -18,7 +18,7 @@ const form = reactive({
   days: props.shift && !props.shift.date ? [props.shift.weekday] : [],
   date: initial?.date || store.me.today,
   changeTime: !props.bulk,
-  start: initial?.start || '09:00', end: initial?.end || '17:00',
+  start: initial?.start || '09:00', fixedEnd: initial?.end || '17:00', hours: null,
   ids: props.bulk ? shifts.value.filter(sameSlot).map(s => s.id) : [],
   projectMode: props.bulk ? 'keep' : props.shift?.project ? 'fixed' : 'inherit',
   project: props.shift?.project || '',
@@ -37,9 +37,39 @@ const projectIssue = computed(() => {
   if (!choices.value.some(row => !row.duplicate && !row.tooLong)) return '沒有可辨識的計畫，請更新清單。'
   return ''
 })
-const duration = computed(() => form.start && form.end ? minutes(form.end) - minutes(form.start) : 0)
 const label = shift => shift.date ? dayOf(shift.date) : WEEKDAYS[shift.weekday]
 const asClock = n => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`
+
+// The last field edited stays fixed when the start moves. Keep manual times
+// exact: e.g. 80 minutes displays as 1.33 hours, but saves as 80 minutes.
+const duration = computed(() => {
+  if (form.hours !== null) return Math.round(form.hours * 60)
+  return form.start && form.fixedEnd ? minutes(form.fixedEnd) - minutes(form.start) : 0
+})
+const hours = computed({
+  get: () => form.hours ?? (duration.value > 0 ? Number((duration.value / 60).toFixed(2)) : ''),
+  set: value => { form.hours = value },
+})
+const end = computed({
+  get() {
+    if (form.hours === null) return form.fixedEnd
+    if (!form.start || duration.value <= 0) return ''
+    const finish = minutes(form.start) + duration.value
+    return finish < 1440 ? asClock(finish) : ''
+  },
+  set(value) {
+    form.fixedEnd = value
+    form.hours = null
+  },
+})
+const timeIssue = computed(() => {
+  if (!form.changeTime) return ''
+  if (form.hours !== null && duration.value <= 0) return '每班至少 1 分鐘，請填寫時數，例如 3.5。'
+  if (!form.start) return ''
+  if (form.hours !== null && !end.value) return '班次不能跨日，請縮短時數或提早簽到。'
+  if (end.value && duration.value <= 0) return '簽退時間必須晚於簽到，同一班不能跨日。'
+  return ''
+})
 
 watch(error, message => {
   if (message) errorBox.value?.focus()
@@ -51,16 +81,6 @@ function invalid(key, message) {
   throw new Error(message)
 }
 
-function preset(hours) {
-  const end = minutes(form.start) + hours * 60
-  if (!form.start || end >= 1440) {
-    field.value = 'time'
-    error.value = '請選較早的簽到時間，班次不能跨日。'
-    return
-  }
-  error.value = ''
-  form.end = asClock(end)
-}
 function pick(day) {
   if (props.shift) form.days = [day]
   else form.days = form.days.includes(day) ? form.days.filter(d => d !== day) : [...form.days, day]
@@ -74,8 +94,8 @@ function conflicts(a, b) {
 function changes() {
   const patch = {}
   if (form.changeTime) {
-    if (form.start >= form.end) invalid('time', '簽退時間必須晚於簽到，同一班不能跨日。')
-    Object.assign(patch, { start: form.start, end: form.end })
+    if (timeIssue.value) invalid('time', timeIssue.value)
+    Object.assign(patch, { start: form.start, end: end.value })
   }
   if (form.projectMode === 'inherit') patch.project = null
   if (form.projectMode === 'fixed' && !unchangedProject.value) {
@@ -197,14 +217,29 @@ function save() {
         <div class="pair">
           <label>簽到時間<input v-model="form.start" type="time" required
             :aria-invalid="!!error && field === 'time'" :aria-describedby="error && field === 'time' ? id : undefined" /></label>
-          <label>簽退時間<input v-model="form.end" type="time" required
-            :aria-invalid="!!error && field === 'time'" :aria-describedby="error && field === 'time' ? id : undefined" /></label>
+          <label>簽退時間<input v-model="end" type="time" required
+            :aria-invalid="!!timeIssue || (!!error && field === 'time')"
+            :aria-describedby="timeIssue ? `${id}-time` : error && field === 'time' ? id : undefined" /></label>
         </div>
-        <div class="actions" role="group" aria-label="從簽到時間起算">
-          <button v-for="h in [5, 8]" :key="h" type="button" class="pick compact"
-            :aria-pressed="duration === h * 60" @click="preset(h)">{{ h }} 小時</button>
-          <small v-if="duration > 0">每班 {{ Math.floor(duration / 60) }} 小時{{ duration % 60 ? ` ${duration % 60} 分` : '' }}</small>
+        <div class="spread">
+          <label :for="`${id}-hours`">每班時數（小時）</label>
+          <small :id="`${id}-span`" aria-live="polite">
+            <template v-if="!timeIssue && end && duration % 60">
+              <template v-if="duration >= 60">{{ Math.floor(duration / 60) }} 小時 </template>{{ duration % 60 }} 分鐘
+            </template>
+            <template v-else>可填小數，如 3.5</template>
+            <span v-if="!timeIssue && end && form.hours !== null" class="sr-only">，簽退時間 {{ end }}</span>
+          </small>
         </div>
+        <div class="hour-row" role="group" aria-label="從簽到時間起算">
+          <input :id="`${id}-hours`" v-model="hours" type="number" inputmode="decimal" step="any" placeholder="3.5"
+            :aria-invalid="!!timeIssue && form.hours !== null" :aria-describedby="timeIssue ? `${id}-time` : `${id}-span`" />
+          <button v-for="h in [2, 4, 5, 8]" :key="h" type="button" class="pick compact"
+            :aria-label="`${h} 小時`" :aria-pressed="duration === h * 60" @click="hours = h">
+            {{ h }}<span>小時</span>
+          </button>
+        </div>
+        <p v-if="timeIssue" :id="`${id}-time`" class="error" role="alert">{{ timeIssue }}</p>
       </div>
       <fieldset class="stack tight" :aria-describedby="error && field === 'project' ? id : undefined">
         <legend>計畫</legend>
@@ -261,7 +296,7 @@ function save() {
     </fieldset>
     <div class="actions end">
       <button v-if="!setup" type="button" :disabled="busy" @click="emit('cancel')">取消</button>
-      <button class="primary" :disabled="busy">
+      <button class="primary" :disabled="busy || !!timeIssue" :aria-describedby="timeIssue ? `${id}-time` : undefined">
         {{ busy ? '儲存中…' : bulk ? `套用至 ${selected.length} 班` : shift ? '儲存修改' : '加入排班' }}
       </button>
     </div>
@@ -280,6 +315,9 @@ dialog .shift-form > .end { padding-top: 10px; border-top: 1px solid var(--hair)
 .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
 .days button { min-width: 44px; padding-inline: 0; position: relative; }
 .days .icon { position: absolute; right: 1px; top: 1px; }
+.hour-row { display: grid; grid-template-columns: minmax(0, 1.6fr) repeat(4, minmax(44px, 1fr)); gap: 6px; }
+.hour-row button { padding-inline: 0; gap: 3px; }
+.hour-row input { padding-inline: 6px; font-variant-numeric: tabular-nums; }
 .shift-options {
   max-height: clamp(154px, 28dvh, 244px);
   overflow-y: auto;
@@ -303,5 +341,11 @@ dialog .shift-form > .end { padding-top: 10px; border-top: 1px solid var(--hair)
   .days { grid-template-columns: repeat(4, 1fr); }
   .shift-form .pair { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .shift-form input[type="time"] { padding-inline: 5px; }
+}
+@media (max-width: 370px) {
+  .hour-row { gap: 4px; }
+  .hour-row button span { display: none; }
+  .hour-row input { appearance: textfield; }
+  .hour-row input::-webkit-inner-spin-button { appearance: none; }
 }
 </style>
