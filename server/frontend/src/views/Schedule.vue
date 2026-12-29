@@ -1,16 +1,29 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { change, confirmAction, dayOf, minutes, store, WEEKDAYS, weekday } from '../store'
+import { previewRule, projectRows, ruleLabel, savedRule } from '../projects'
 import { useTask } from '../useTask'
 import Modal from '../components/Modal.vue'
 import ShiftForm from '../components/ShiftForm.vue'
 import LeaveDialog from '../components/LeaveDialog.vue'
 
 defineProps({ section: String })
-const weekly = computed(() => store.schedule.shifts.filter(s => s.weekday !== null))
-const singles = computed(() => store.schedule.shifts.filter(s => s.date))
+const shifts = computed(() => {
+  const { me, schedule } = store
+  const choices = projectRows(me.projects || [])
+  const inherited = me.project_preview || ruleLabel(savedRule(me))
+  return schedule.shifts.map(s => {
+    const issue = s.project
+      ? previewRule({ mode: 'exact', project: s.project }, choices, me.projects_at != null).error
+      : me.project_error
+    return { ...s, plan: s.project || inherited, issue }
+  })
+})
+const needsReview = computed(() => shifts.value.filter(s => s.issue).length)
+const weekly = computed(() => shifts.value.filter(s => s.weekday !== null))
+const singles = computed(() => shifts.value.filter(s => s.date))
 const days = computed(() => WEEKDAYS.map((name, index) => ({ name, shifts: weekly.value.filter(s => s.weekday === index) })))
-const title = { new: '新增班次', edit: '修改班次', bulk: '整批調整固定班' }
+const title = { new: '新增班次', edit: '修改班次', bulk: '整批調整班次' }
 const dialog = ref('')
 const saving = ref(false)
 const editing = ref(null)
@@ -24,7 +37,7 @@ function open(type, shift = null) {
 }
 async function remove(row, off = false) {
   const label = off ? `取消 ${dayOf(row.start)} 起的請假？` : `刪除${row.date ? dayOf(row.date) : WEEKDAYS[row.weekday]} ${row.start}–${row.end}？`
-  const msg = off ? '符合班表的未來場次將重新排程。' : '這個班的待執行打卡會取消。已簽到請記得自行簽退。'
+  const msg = off ? '符合班表的未來場次將重新排程。' : `計畫：${row.plan}。刪除後會取消這個班的待執行打卡。`
   if (!await confirmAction(label, msg, off ? '取消請假' : '刪除班次', true)) return
   run(() => change('DELETE', `/${off ? 'days-off' : 'shifts'}/${row.id}`, {}, off ? '已取消請假' : '已刪除班次'))
 }
@@ -33,19 +46,22 @@ async function remove(row, off = false) {
 <template>
   <div class="page-title">
     <h1>排班</h1>
-    <div class="actions">
+    <div class="actions schedule-actions">
       <button @click="open('off')"><Icon name="leave" />請假</button>
+      <button v-if="shifts.length" @click="open('bulk')"><Icon name="batch" />整批調整</button>
       <button class="primary" @click="open('new')"><Icon name="plus" />新增班次</button>
     </div>
   </div>
   <p v-if="error" class="error" role="alert">{{ error }}</p>
   <div v-if="!store.me.enabled" class="notice warn"><Icon name="pause" />自動打卡已暫停。<a href="#home">前往總覽</a></div>
+  <div v-if="needsReview" class="notice warn" role="status">
+    <Icon name="alert" />
+    <div class="grow"><b>{{ needsReview }} 班的計畫需要確認</b><p>請核對計畫清單，再修改標示的班次。</p></div>
+    <a href="#settings/work">檢查打卡設定</a>
+  </div>
   <div class="cols">
     <section class="surface pad weekly">
-      <div class="spread">
-        <h2>每週固定</h2>
-        <button v-if="weekly.length" class="compact" @click="open('bulk')"><Icon name="batch" />整批調整</button>
-      </div>
+      <h2>每週固定</h2>
       <template v-if="weekly.length">
         <div class="shift-line scale" aria-hidden="true">
           <div class="time">
@@ -61,6 +77,14 @@ async function remove(row, off = false) {
               <div class="actions">
                 <button class="bare square" :aria-label="`修改${day.name} ${s.start}`" @click="open('edit', s)"><Icon name="edit" /></button>
                 <button class="bare square muted" :disabled="busy" :aria-label="`刪除${day.name} ${s.start}`" @click="remove(s)"><Icon name="trash" /></button>
+              </div>
+              <div class="shift-work">
+                <span class="tag" :class="{ fixed: s.project }">{{ s.project ? '指定' : '預設' }}</span>
+                <div class="grow">
+                  <b>{{ s.plan }}</b>
+                  <p v-if="s.issue" class="warn">{{ s.issue }}</p>
+                  <p v-if="s.content" class="hint">自訂工作：{{ s.content }}</p>
+                </div>
               </div>
             </li>
           </ul>
@@ -87,11 +111,19 @@ async function remove(row, off = false) {
       <section class="surface pad stack tight">
         <div class="actions"><Icon name="clock" class="accent" /><h2>單次班</h2></div>
         <p v-if="!singles.length" class="hint">目前沒有單次班。</p>
-        <ul v-else class="special">
+        <ul v-else class="special singles">
           <li v-for="s in singles" :key="s.id">
             <div class="grow"><b>{{ dayOf(s.date) }}</b><p class="time">{{ s.start }}–{{ s.end }}</p></div>
             <button class="bare square" :aria-label="`修改 ${s.date} ${s.start}`" @click="open('edit', s)"><Icon name="edit" /></button>
             <button class="bare square muted" :disabled="busy" :aria-label="`刪除 ${s.date} ${s.start}`" @click="remove(s)"><Icon name="trash" /></button>
+            <div class="shift-work">
+              <span class="tag" :class="{ fixed: s.project }">{{ s.project ? '指定' : '預設' }}</span>
+              <div class="grow">
+                <b>{{ s.plan }}</b>
+                <p v-if="s.issue" class="warn">{{ s.issue }}</p>
+                <p v-if="s.content" class="hint">自訂工作：{{ s.content }}</p>
+              </div>
+            </div>
           </li>
         </ul>
       </section>
@@ -104,14 +136,19 @@ async function remove(row, off = false) {
   </Modal>
 </template>
 
-<style>
-.weekly > .spread { margin-bottom: 18px; }
+<style scoped>
+.weekly > h2 { margin-bottom: 18px; }
 .weekday { display: grid; grid-template-columns: 58px minmax(0, 1fr); align-items: center; padding: 12px 0; min-height: 68px; border-top: 1px solid var(--hair); }
 .weekday:last-child { padding-bottom: 0; }
-.weekday h3 { font-size: .9375rem; }
-.shift-line { display: grid; grid-template-columns: 1fr 112px 92px; gap: 24px; align-items: center; }
+.weekday h3 { font-size: .9375rem; align-self: start; line-height: 44px; }
+.shift-line { display: grid; grid-template-columns: minmax(0, 1fr) 112px 92px; gap: 0 24px; align-items: center; }
+.shift-line + .shift-line { border-top: 1px dashed var(--hair); margin-top: 12px; padding-top: 6px; }
 .shift-line .actions { gap: 4px; }
 .shift-line .time { white-space: nowrap; }
+.shift-work { grid-column: 1 / -1; display: flex; gap: 8px; align-items: baseline; font-size: .875rem; }
+.shift-work .tag { color: var(--muted); }
+.shift-work .fixed { background: var(--lavender); color: var(--violet); }
+.shift-work p { margin-top: 2px; }
 .rail {
   position: relative;
   height: 20px;
@@ -124,9 +161,14 @@ async function remove(row, off = false) {
 .scale div { display: flex; justify-content: space-between; margin-inline: -7px; }
 .special li { display: flex; gap: 6px; align-items: center; border-top: 1px solid var(--hair); padding-block: 14px; font-size: .9375rem; }
 .special li:last-child { padding-bottom: 0; }
+.singles li { display: grid; grid-template-columns: minmax(0, 1fr) 44px 44px; }
 @media (max-width: 610px) {
-  .shift-line { grid-template-columns: 1fr 92px; gap: 6px; font-size: .875rem; }
-  .weekday { grid-template-columns: 46px minmax(0, 1fr); min-height: 58px; padding-block: 6px; }
+  .shift-line { grid-template-columns: minmax(0, 1fr) 92px; gap: 0 6px; font-size: .875rem; }
+  .weekday { grid-template-columns: 46px minmax(0, 1fr); min-height: 58px; padding-block: 6px 12px; }
   .scale, .rail { display: none; }
+}
+@media (max-width: 470px) {
+  .schedule-actions { gap: 6px; }
+  .schedule-actions button { padding-inline: 8px; gap: 4px; font-size: .875rem; }
 }
 </style>

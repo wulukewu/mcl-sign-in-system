@@ -49,9 +49,8 @@ function sendTest() {
   })
 }
 function save() {
-  const { project, content, monthly_cap } = me.value
   run(() => change('PUT', '/settings', {
-    project, content, monthly_cap, lead_minutes: lead.value, notify_success: success.value,
+    lead_minutes: lead.value, notify_success: success.value,
   }, '已儲存通知偏好'))
 }
 </script>

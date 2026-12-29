@@ -1,9 +1,8 @@
 <script setup>
-import { computed, nextTick, reactive, ref } from 'vue'
-import { api, change, confirmAction, punch, refresh, store } from '../store'
+import { computed, reactive, ref } from 'vue'
+import { api, change, confirmAction, store } from '../store'
+import { checkProjects, latestCheck, loginFailed } from '../projects'
 import { useTask } from '../useTask'
-import Status from './Status.vue'
-import JobNote from './JobNote.vue'
 import WorkForm from './WorkForm.vue'
 
 defineProps({ setup: Boolean })
@@ -11,41 +10,40 @@ const me = computed(() => store.me)
 const cred = reactive({ mode: me.value.cred_mode || 'password', account: '', password: '', otp: '', cookies: '' })
 const { busy, error, run } = useTask()
 const saved = ref(false)
-const feedback = ref(null)
-const checking = computed(() => store.running === 'check')
-const valid = computed(() => store.test?.status === 'success' && me.value.cred_mode && !me.value.cred_error)
+const editing = ref(false)
+const configure = ref(false)
+const locked = computed(() => busy.value || !!store.running)
 
 function clear() {
   Object.assign(cred, { account: '', password: '', otp: '', cookies: '' })
 }
-function test(save) {
+function toggleEdit() {
+  clear()
+  error.value = ''
+  cred.mode = me.value.cred_mode
+  editing.value = !editing.value
+}
+function test() {
+  if (locked.value) return
   run(async () => {
     saved.value = false
-    store.test = null
-    if (save) {
-      const { mode, account, password, otp, cookies } = cred
-      await api('PUT', '/credentials', mode === 'password' ? { mode, account, password, otp } : { mode, cookies })
-      saved.value = true
-      clear()
-    }
-    try {
-      const job = await punch('check')
-      if (job) {
-        store.test = job
-        await nextTick()
-        feedback.value?.focus()
-      }
-    } catch (err) {
-      if (store.me) await refresh()
-      throw err
-    }
+    const user = me.value.id
+    const { mode, account, password, otp, cookies } = cred
+    await api('PUT', '/credentials', mode === 'password' ? { mode, account, password, otp } : { mode, cookies })
+    if (store.me?.id !== user) return
+    saved.value = true
+    editing.value = false
+    clear()
+    await checkProjects()
   })
 }
 async function remove() {
   if (!await confirmAction('移除 Portal 登入資料？', '移除後無法打卡，包含已排定的簽退。', '確認移除', true)) return
   run(async () => {
+    saved.value = false
     await change('DELETE', '/credentials', {}, '已移除登入資料')
     clear()
+    editing.value = false
     store.test = null
   })
 }
@@ -54,30 +52,23 @@ async function remove() {
 <template>
   <section class="stack">
     <div class="spread">
-      <h2>Portal 登入</h2>
-      <span class="status" :class="me.cred_error ? 'bad' : 'muted'">
-        <Icon :name="me.cred_error ? 'alert' : 'lock'" :size="15" />
-        {{ me.cred_error ? '需要更新' : me.cred_mode === 'cookies' ? '已存 Cookie' : me.cred_mode ? '已存密碼' : '尚未設定' }}
-      </span>
-    </div>
-    <div v-if="!checking && store.test" ref="feedback" tabindex="-1" class="notice" :class="valid ? 'good' : 'bad'" role="status">
-      <div class="grow">
-        <div class="actions"><b>測試登入</b><Status :job="store.test" /></div>
-        <JobNote :job="store.test" detail testing />
+      <div class="actions">
+        <h2>Portal 登入</h2>
+        <span class="status" :class="me.cred_error ? 'bad' : 'muted'">
+          <Icon :name="me.cred_error ? 'alert' : 'lock'" :size="15" />
+          {{ me.cred_error ? '需要更新' : me.cred_mode === 'cookies' ? '已存 Cookie' : me.cred_mode ? '已存密碼' : '尚未設定' }}
+        </span>
       </div>
+      <button v-if="me.cred_mode" class="compact" :disabled="locked" :aria-expanded="editing"
+        aria-controls="portal-editor" @click="toggleEdit">{{ editing ? '取消更新' : '更新資料' }}</button>
     </div>
-    <p v-else-if="me.cred_error && !busy" class="notice bad">{{ me.cred_error }}</p>
-    <a v-if="setup && valid" class="button primary" href="#setup/schedule">前往排班<Icon name="right" /></a>
-    <template v-if="!setup || !valid">
-      <details v-if="setup">
-        <summary><Icon class="chevron" name="chevron" :size="16" />{{ me.project }} · {{ me.content }}</summary>
-        <WorkForm />
-      </details>
+    <p v-if="me.cred_error && !locked && !loginFailed(latestCheck(me))" class="notice bad">{{ me.cred_error }}</p>
+    <div v-show="!me.cred_mode || editing" id="portal-editor" class="stack">
       <div class="seg" role="group" aria-label="Portal 登入方式">
         <button :aria-pressed="cred.mode === 'password'" :disabled="busy" @click="cred.mode !== 'password' && clear(); cred.mode = 'password'">帳號密碼</button>
         <button :aria-pressed="cred.mode === 'cookies'" :disabled="busy" @click="cred.mode !== 'cookies' && clear(); cred.mode = 'cookies'">Cookie</button>
       </div>
-      <form class="stack" :aria-busy="busy" @submit.prevent="test(true)">
+      <form class="stack" :aria-busy="busy" @submit.prevent="test">
         <template v-if="cred.mode === 'password'">
           <label>Portal 帳號<input v-model.trim="cred.account" :disabled="busy" required maxlength="100" autocomplete="off" autocapitalize="none" spellcheck="false" /></label>
           <label>Portal 密碼<input v-model="cred.password" :disabled="busy" required maxlength="200" type="password" autocomplete="off" /></label>
@@ -91,15 +82,21 @@ async function remove() {
           <small id="cookie-help">登入 Portal 時勾選「記住我」，再從瀏覽器開發者工具複製 Cookie。</small>
         </label>
         <p class="hint">資料加密保存，面板不再顯示。主機管理者仍可解密。</p>
-        <p v-if="busy || checking" class="status accent" role="status"><Icon name="refresh" class="spin" />{{ checking ? '正在測試登入，不會打卡…' : '處理中…' }}</p>
-        <p v-else class="hint">測試登入不會打卡。</p>
-        <p v-if="error" class="error" role="alert">{{ saved ? '登入資料已儲存。' : '' }}{{ error }}</p>
+        <p v-if="busy" class="loading accent" role="status"><Icon name="refresh" class="spin" />{{ saved ? '正在測試登入、讀取清單，不會打卡…' : '正在儲存…' }}</p>
+        <p v-else class="hint">測試只會登入、讀取計畫清單，不會打卡。</p>
         <div class="actions">
-          <button class="primary" :disabled="busy || !!store.running">{{ me.cred_mode ? '更新並測試' : '儲存並測試' }}</button>
-          <button v-if="me.cred_mode" type="button" :disabled="busy || !!store.running" @click="test(false)">測試登入</button>
-          <button v-if="me.cred_mode && !setup" type="button" class="bare bad" :disabled="busy || !!store.running" @click="remove">移除</button>
+          <button class="primary" :disabled="locked">{{ me.cred_mode ? '更新並測試' : '儲存並測試' }}</button>
+          <button v-if="me.cred_mode && !setup" type="button" class="bare bad" :disabled="locked" @click="remove">移除登入資料</button>
         </div>
       </form>
-    </template>
+    </div>
+    <p v-if="error" class="error" role="alert">{{ saved ? '登入資料已儲存。' : '' }}{{ error }}</p>
+    <button v-if="setup && !me.cred_mode" class="bare accent" :aria-expanded="configure"
+      aria-controls="setup-work" @click="configure = !configure">
+      <Icon name="chevron" :size="16" />{{ configure ? '收起打卡設定' : '先設定關鍵字或工作內容' }}
+    </button>
+    <WorkForm v-if="setup || me.cred_mode" v-show="me.cred_mode || configure" id="setup-work"
+      class="rule" :setup="setup" portal :locked="busy" />
+    <a v-if="!setup" href="#settings/work">打卡設定：計畫、工作內容與上限<Icon name="right" /></a>
   </section>
 </template>

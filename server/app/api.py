@@ -10,40 +10,23 @@ from datetime import date as Date
 from datetime import timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Cookie, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import security
+from .admin_status import member_status
 from .db import now
+from .dependencies import COOKIE, Admin, User, fail, owned
+from .job_rules import project_preview, upcoming_jobs
 from .notify import valid_webhook
+from .projects import ProjectError, ProjectMode, cached_projects, resolve_project
 from .punch import otp_secret, parse_cookies
+from .shifts import router as shifts_router
 
 router = APIRouter()
-COOKIE = "mcl_session"
-Clock = Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
+router.include_router(shifts_router)
 Password = Annotated[str, Field(min_length=10, max_length=200)]
-
-
-def fail(status: int, message: str):
-    raise HTTPException(status, message)
-
-
-async def current_user(request: Request, mcl_session: Annotated[str | None, Cookie()] = None) -> dict:
-    user = security.session_user(request.app.state.db, mcl_session)
-    if not user:
-        fail(401, "請先登入")
-    return user
-
-
-async def current_admin(user: Annotated[dict, Depends(current_user)]) -> dict:
-    if not user["is_admin"]:
-        fail(403, "只有管理員可以使用")
-    return user
-
-
-User = Annotated[dict, Depends(current_user)]
-Admin = Annotated[dict, Depends(current_admin)]
 
 
 def start_session(request: Request, response: Response, user_id: int) -> None:
@@ -106,9 +89,10 @@ async def register(body: Register, request: Request, response: Response):
         fail(400, "邀請碼不正確或已過期")
     try:
         user_id = state.db.run(
-            "INSERT INTO users (username, password_hash, is_admin, created_at, project, content)"
-            " VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO users (username, password_hash, is_admin, created_at, project_mode, project, content)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
             body.username, security.hash_password(body.password), invite["is_admin"], now(),
+            "keyword" if state.config.default_project else "auto",
             state.config.default_project, state.config.default_content,
         ).lastrowid  # fmt: skip
     except sqlite3.IntegrityError:
@@ -141,9 +125,13 @@ async def change_password(body: ChangePassword, user: User, request: Request, re
 @router.get("/me")
 async def me(user: User, request: Request):
     state = request.app.state
-    worked = state.scheduler.worked_seconds(user["id"])
+    breakdown = state.scheduler.worked_by_project(user["id"])
+    worked = sum(breakdown.values())
+    projects = cached_projects(user)
+    preview, error = project_preview(projects, user["project_mode"], user["project"])
     fields = (
-        "id", "username", "is_admin", "enabled", "project", "content", "monthly_cap", "cred_mode",
+        "id", "username", "is_admin", "enabled", "project_mode", "project",
+        "content", "monthly_cap", "cred_mode",
         "cred_error", "lead_minutes", "notify_success", "discord_name", "notify_error",
     )  # fmt: skip
     return {
@@ -151,6 +139,12 @@ async def me(user: User, request: Request):
         "has_webhook": bool(user["webhook_blob"]),
         "has_discord": bool(user["discord_id"]),
         "bot_enabled": state.notifier.bot is not None,
+        "projects": projects or [],
+        "projects_at": user["projects_at"] if projects is not None else None,
+        "project_preview": preview,
+        "project_error": error,
+        "open_projects": state.scheduler.open_projects(user["id"]),
+        "worked_by_project": breakdown,
         "worked_hours": round(worked / 3600, 1),
         "worked_seconds": worked,
         "server_time": now(),
@@ -164,19 +158,45 @@ async def me(user: User, request: Request):
 # -- settings -----------------------------------------------------------
 
 
-class Settings(BaseModel):
-    project: str = Field(min_length=1, max_length=100)
-    content: str = Field(min_length=1, max_length=200)
+class Settings(BaseModel, extra="forbid"):
+    # Notification and work forms share an endpoint, but never need to write
+    # each other's values. Empty project names are valid only for automatic rules.
+    project_mode: ProjectMode | None = None
+    project: str | None = Field(None, max_length=500)
+    content: str | None = Field(None, min_length=1, max_length=200)
     monthly_cap: int | None = Field(None, ge=1, le=300)
-    lead_minutes: int = Field(ge=0, le=120)
-    notify_success: bool
+    lead_minutes: int | None = Field(None, ge=0, le=120)
+    notify_success: bool | None = None
 
-    @field_validator("project", "content")
-    @classmethod
-    def not_blank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("不能是空白")
-        return value.strip()
+    def changes(self, user: dict) -> dict:
+        values = self.model_dump(exclude_unset=True)
+        if not values or any(v is None for k, v in values.items() if k != "monthly_cap"):
+            fail(422, "請填寫要更新的設定")
+        if "content" in values:
+            values["content"] = self.content.strip()
+            if not values["content"]:
+                fail(422, "工作內容不能空白")
+        if "project" in values or "project_mode" in values:
+            project = (self.project or "").strip()
+            # A v1 tab always sends the whole form, even for notification edits.
+            # A stale keyword must not replace an explicitly selected rule.
+            if not self.project_mode and any(
+                key in values and values[key] != user[key] for key in ("project", "content", "monthly_cap")
+            ):
+                fail(409, "打卡設定已更新，請重新整理頁面後再儲存")
+            mode = self.project_mode or user["project_mode"]
+            if mode in ("keyword", "exact") and not project:
+                fail(422, "請選擇計畫或填寫關鍵字")
+            names = cached_projects(user)
+            if mode == "exact" and names is not None and (
+                user["project_mode"] != mode or user["project"] != project
+            ):
+                try:
+                    project = resolve_project(names, mode, project)
+                except ProjectError as exc:
+                    fail(409, exc.message)
+            values.update(project_mode=mode, project=project if mode in ("exact", "keyword") else "")
+        return values
 
 
 class Enabled(BaseModel):
@@ -197,15 +217,16 @@ class Webhook(BaseModel):
 
 @router.put("/settings")
 async def save_settings(body: Settings, user: User, request: Request):
-    request.app.state.db.update("users", user["id"], **body.model_dump())
+    request.app.state.db.update("users", user["id"], **body.changes(user))
     return {"ok": True}
 
 
 @router.put("/enabled")
 async def save_enabled(body: Enabled, user: User, request: Request):
     state = request.app.state
-    state.db.update("users", user["id"], enabled=body.enabled)
-    state.scheduler.rebuild(user["id"])
+    with state.db.transaction():
+        state.db.update("users", user["id"], enabled=body.enabled)
+        state.scheduler.rebuild(user["id"])
     return {"ok": True}
 
 
@@ -224,13 +245,18 @@ async def save_credentials(body: Credentials, user: User, request: Request):
         if not parse_cookies(body.cookies):
             fail(422, "看不懂這段 cookie，格式應該是 key1=value1; key2=value2")
         value = {"mode": "cookies", "cookies": body.cookies}
-    state.db.update("users", user["id"], cred_mode=body.mode, cred_blob=state.vault.seal(value), cred_error=None)
+    state.db.update(
+        "users", user["id"], cred_mode=body.mode, cred_blob=state.vault.seal(value), cred_error=None,
+        projects_json="[]", projects_at=None,
+    )
     return {"ok": True}
 
 
 @router.delete("/credentials")
 async def delete_credentials(user: User, request: Request):
-    request.app.state.db.update("users", user["id"], cred_mode=None, cred_blob=None, cred_error=None)
+    request.app.state.db.update(
+        "users", user["id"], cred_mode=None, cred_blob=None, cred_error=None, projects_json="[]", projects_at=None,
+    )
     return {"ok": True}
 
 
@@ -262,7 +288,10 @@ async def discord_code(user: User, request: Request):
 
 @router.delete("/discord")
 async def discord_unbind(user: User, request: Request):
-    request.app.state.db.update("users", user["id"], discord_id=None, discord_name=None, notify_error=None)
+    db = request.app.state.db
+    with db.transaction():
+        db.run("DELETE FROM bind_codes WHERE user_id = ?", user["id"])
+        db.update("users", user["id"], discord_id=None, discord_name=None, notify_error=None)
     return {"ok": True}
 
 
@@ -281,21 +310,6 @@ async def notify_test(user: User, request: Request):
 # -- schedule -----------------------------------------------------------
 
 
-class Shift(BaseModel):
-    weekday: int | None = Field(None, ge=0, le=6)
-    date: Date | None = None
-    start: Clock
-    end: Clock
-
-    @model_validator(mode="after")
-    def check(self):
-        if (self.weekday is None) == (self.date is None):
-            raise ValueError("請選每週固定或單一日期")
-        if self.start >= self.end:
-            raise ValueError("下班時間要晚於上班時間")
-        return self
-
-
 class DayOff(BaseModel):
     start: Date
     end: Date
@@ -306,36 +320,6 @@ class DayOff(BaseModel):
         if self.end < self.start:
             raise ValueError("結束日期不能早於開始日期")
         return self
-
-
-def _weekday(shift: dict) -> int:
-    return shift["weekday"] if shift["weekday"] is not None else Date.fromisoformat(shift["date"]).weekday()
-
-
-def store_shift(request: Request, user: dict, body: Shift, shift_id: int | None = None) -> None:
-    state = request.app.state
-    values = {**body.model_dump(), "date": body.date and body.date.isoformat()}
-    if body.date and body.date < state.scheduler.today():
-        fail(422, "日期已經過了")
-    for other in state.db.all("SELECT * FROM shifts WHERE user_id = ?", user["id"]):
-        if other["id"] == shift_id or (other["date"] and values["date"] and other["date"] != values["date"]):
-            continue
-        same_day = _weekday(other) == _weekday(values)
-        if same_day and other["start"] < body.end and body.start < other["end"]:
-            fail(409, f"和已有的時段 {other['start']}–{other['end']} 重疊")
-    if shift_id:
-        state.db.update("shifts", shift_id, **values)
-    else:
-        state.db.run(
-            "INSERT INTO shifts (user_id, weekday, date, start, end) VALUES (?, ?, ?, ?, ?)",
-            user["id"], values["weekday"], values["date"], body.start, body.end,
-        )  # fmt: skip
-    state.scheduler.rebuild(user["id"])
-
-
-def owned(request: Request, table: str, row_id: int, user: dict) -> dict:
-    row = request.app.state.db.one(f"SELECT * FROM {table} WHERE id = ? AND user_id = ?", row_id, user["id"])
-    return row or fail(404, "找不到這筆資料")
 
 
 @router.get("/schedule")
@@ -354,53 +338,51 @@ async def schedule(user: User, request: Request):
     }  # fmt: skip
 
 
-@router.post("/shifts")
-async def add_shift(body: Shift, user: User, request: Request):
-    store_shift(request, user, body)
-    return {"ok": True}
-
-
-@router.put("/shifts/{shift_id}")
-async def edit_shift(shift_id: int, body: Shift, user: User, request: Request):
-    owned(request, "shifts", shift_id, user)
-    store_shift(request, user, body, shift_id)
-    return {"ok": True}
-
-
-@router.delete("/shifts/{shift_id}")
-async def delete_shift(shift_id: int, user: User, request: Request):
-    owned(request, "shifts", shift_id, user)
-    request.app.state.db.run("DELETE FROM shifts WHERE id = ?", shift_id)
-    request.app.state.scheduler.rebuild(user["id"])
-    return {"ok": True}
-
-
 @router.post("/days-off")
 async def add_day_off(body: DayOff, user: User, request: Request):
     state = request.app.state
     if body.end < state.scheduler.today():
         fail(422, "日期已經過了")
-    state.db.run(
-        "INSERT INTO days_off (user_id, start, end, note) VALUES (?, ?, ?, ?)",
-        user["id"], body.start.isoformat(), body.end.isoformat(), body.note.strip(),
-    )  # fmt: skip
-    state.scheduler.rebuild(user["id"])
+    with state.db.transaction():
+        state.db.run(
+            "INSERT INTO days_off (user_id, start, end, note) VALUES (?, ?, ?, ?)",
+            user["id"], body.start.isoformat(), body.end.isoformat(), body.note.strip(),
+        )  # fmt: skip
+        state.scheduler.rebuild(user["id"])
     return {"ok": True}
 
 
 @router.delete("/days-off/{row_id}")
 async def delete_day_off(row_id: int, user: User, request: Request):
     owned(request, "days_off", row_id, user)
-    request.app.state.db.run("DELETE FROM days_off WHERE id = ?", row_id)
-    request.app.state.scheduler.rebuild(user["id"])
+    with request.app.state.db.transaction():
+        request.app.state.db.run("DELETE FROM days_off WHERE id = ?", row_id)
+        request.app.state.scheduler.rebuild(user["id"])
     return {"ok": True}
 
 
 # -- jobs ---------------------------------------------------------------
 
 
-class Punch(BaseModel):
-    action: Literal["signin", "signout", "check"]
+class Punch(BaseModel, extra="forbid"):
+    action: Literal["signin", "signout", "check", "inspect"]
+    project: str | None = Field(None, max_length=500)
+    content: str | None = Field(None, max_length=200)
+
+    @field_validator("project", "content")
+    @classmethod
+    def not_blank(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("計畫或工作內容不能是空白")
+        return value.strip() if value else None
+
+    @model_validator(mode="after")
+    def check(self):
+        if self.action == "check" and self.project:
+            raise ValueError("測試登入會使用預設計畫")
+        if self.content and self.action != "signin":
+            raise ValueError("只有簽到可以指定工作內容")
+        return self
 
 
 @router.get("/jobs")
@@ -411,25 +393,21 @@ async def jobs(user: User, request: Request):
         # A login test, a skipped job or a pre-submit failure says nothing about
         # attendance. A possibly submitted punch invalidates the previous evidence.
         "attendance": state.db.one(
-            "SELECT action, status, code, date, finished_at FROM jobs"
-            " WHERE user_id = ? AND action <> 'check' AND finished_at IS NOT NULL"
+            "SELECT action, status, code, date, finished_at, resolved_project FROM jobs"
+            " WHERE user_id = ? AND action IN ('signin','signout') AND finished_at IS NOT NULL"
             " AND (status IN ('success', 'already')"
             " OR code IN ('not_signed_in', 'unverified', 'restart', 'internal'))"
             " ORDER BY finished_at DESC, id DESC LIMIT 1",
             user["id"],
         ),
         "last_punch": state.db.one(
-            "SELECT * FROM jobs WHERE user_id = ? AND action <> 'check'"
+            "SELECT * FROM jobs WHERE user_id = ? AND action IN ('signin','signout')"
             " AND status IN ('success', 'already', 'missed', 'failed', 'capped')"
             " AND NOT (status = 'capped' AND action = 'signout')"
             " ORDER BY finished_at DESC, id DESC LIMIT 1",
             user["id"],
         ),
-        "upcoming": state.db.all(
-            "SELECT * FROM jobs WHERE user_id = ? AND date >= ? AND action <> 'check'"
-            " AND (status IN ('pending', 'running') OR (status = 'skipped' AND due_at > ?)) ORDER BY due_at",
-            user["id"], today.isoformat(), now(),
-        ),
+        "upcoming": upcoming_jobs(state.db, user, today.isoformat(), now()),
         "history": state.db.all(
             "SELECT * FROM jobs WHERE user_id = ? AND date >= ?"
             " AND status NOT IN ('pending', 'running') AND NOT (status = 'skipped' AND due_at > ?)"
@@ -449,7 +427,7 @@ async def skip_job(job_id: int, user: User, request: Request):
 @router.post("/jobs/{job_id}/unskip")
 async def unskip_job(job_id: int, user: User, request: Request):
     if not request.app.state.scheduler.unskip(job_id, user["id"]):
-        fail(409, "時間已過，無法恢復")
+        fail(409, "已過期、請假中或班表已變動，無法恢復，請重新整理")
     return {"ok": True}
 
 
@@ -457,7 +435,10 @@ async def unskip_job(job_id: int, user: User, request: Request):
 async def punch(body: Punch, user: User, request: Request):
     if not user["cred_blob"]:
         fail(409, "請先到設定填 Portal 登入資料")
-    job_id = request.app.state.scheduler.start_manual(user["id"], body.action)
+    try:
+        job_id = request.app.state.scheduler.start_manual(user["id"], body.action, body.project, body.content)
+    except ValueError as exc:
+        fail(409, str(exc))
     if job_id is None:
         fail(409, "上一個動作還在執行，請稍候")
     return {"id": job_id}
@@ -470,9 +451,9 @@ async def job(job_id: int, user: User, request: Request):
 
 @router.get("/jobs/{job_id}/screenshot")
 async def screenshot(job_id: int, user: User, request: Request):
-    owned(request, "jobs", job_id, user)
+    job = owned(request, "jobs", job_id, user)
     path = request.app.state.config.shots_dir / f"{job_id}.png"
-    if not path.is_file():
+    if not job["screenshot"] or not path.is_file():
         fail(404, "沒有截圖")
     return FileResponse(path, media_type="image/png")
 
@@ -493,13 +474,7 @@ async def admin_overview(_: Admin, request: Request):
     state = request.app.state
     bot = state.notifier.bot
     return {
-        "users": state.db.all(
-            "SELECT id, username, is_admin, disabled, enabled, created_at, cred_mode,"
-            " cred_error IS NOT NULL AS cred_broken, notify_error IS NOT NULL AS notify_broken,"
-            " (SELECT MAX(finished_at) FROM jobs WHERE user_id = users.id"
-            "  AND status IN ('success', 'already') AND action <> 'check') AS last_success"
-            " FROM users ORDER BY id"
-        ),
+        "users": member_status(state),
         "invites": state.db.all("SELECT * FROM invites WHERE expires_at > ? ORDER BY expires_at", now()),
         "system": {
             "last_tick": state.scheduler.last_tick,
@@ -533,8 +508,12 @@ def other_user(request: Request, user_id: int, admin: dict) -> dict:
 async def disable_user(user_id: int, body: Disabled, admin: Admin, request: Request):
     state = request.app.state
     other_user(request, user_id, admin)
-    state.db.update("users", user_id, disabled=body.disabled)
-    state.scheduler.rebuild(user_id)
+    with state.db.transaction():
+        state.db.update("users", user_id, disabled=body.disabled)
+        if body.disabled:
+            state.db.run("DELETE FROM sessions WHERE user_id = ?", user_id)
+            state.db.run("DELETE FROM bind_codes WHERE user_id = ?", user_id)
+        state.scheduler.rebuild(user_id)
     return {"ok": True}
 
 
@@ -552,6 +531,8 @@ async def reset_password(user_id: int, admin: Admin, request: Request):
 async def delete_user(user_id: int, admin: Admin, request: Request):
     state = request.app.state
     other_user(request, user_id, admin)
+    if state.db.one("SELECT 1 FROM jobs WHERE user_id = ? AND status = 'running'", user_id):
+        fail(409, "這個帳號還有動作執行中，請稍後再試")
     for row in state.db.all("SELECT id FROM jobs WHERE user_id = ?", user_id):
         (state.config.shots_dir / f"{row['id']}.png").unlink(missing_ok=True)
     state.db.run("DELETE FROM users WHERE id = ?", user_id)

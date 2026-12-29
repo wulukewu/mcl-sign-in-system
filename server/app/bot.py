@@ -8,6 +8,7 @@ import discord
 from discord import app_commands
 
 from .db import Database, now
+from .job_rules import upcoming_jobs
 from .notify import ACTIONS, STATUS_NAMES
 from .scheduler import Scheduler
 
@@ -15,7 +16,11 @@ log = logging.getLogger("bot")
 
 
 def bind(db: Database, code: str, discord_id: int, name: str) -> str:
-    row = db.one("SELECT * FROM bind_codes WHERE code = ? AND expires_at > ?", code.strip().upper(), now())
+    row = db.one(
+        "SELECT c.* FROM bind_codes c JOIN users u ON u.id = c.user_id"
+        " WHERE c.code = ? AND c.expires_at > ? AND u.disabled = 0",
+        code.strip().upper(), now(),
+    )
     if not row:
         return "綁定碼不正確或已過期，請到面板重新產生。"
     db.run("UPDATE users SET discord_id = NULL, discord_name = NULL WHERE discord_id = ?", str(discord_id))
@@ -25,7 +30,7 @@ def bind(db: Database, code: str, discord_id: int, name: str) -> str:
 
 
 def skip_from_discord(scheduler: Scheduler, job_id: int, discord_id: int) -> str:
-    user = scheduler.db.one("SELECT id FROM users WHERE discord_id = ?", str(discord_id))
+    user = scheduler.db.one("SELECT id FROM users WHERE discord_id = ? AND disabled = 0", str(discord_id))
     if not user:
         return "這個 Discord 帳號沒有綁定。"
     job = scheduler.skip(job_id, user["id"])
@@ -36,20 +41,34 @@ def skip_from_discord(scheduler: Scheduler, job_id: int, discord_id: int) -> str
 
 
 def today_summary(scheduler: Scheduler, discord_id: int) -> str:
-    user = scheduler.db.one("SELECT id FROM users WHERE discord_id = ?", str(discord_id))
+    user = scheduler.db.one(
+        "SELECT id, project_mode, project, content, projects_at, projects_json FROM users"
+        " WHERE discord_id = ? AND disabled = 0", str(discord_id),
+    )
     if not user:
         return "這個 Discord 帳號沒有綁定，請先用 /bind。"
+    today = scheduler.today().isoformat()
     jobs = scheduler.db.all(
-        "SELECT * FROM jobs WHERE user_id = ? AND date = ? AND action <> 'check' ORDER BY due_at",
-        user["id"], scheduler.today().isoformat(),
+        "SELECT * FROM jobs WHERE user_id = ? AND date = ? AND action IN ('signin', 'signout')"
+        " ORDER BY due_at, action = 'signin', id",
+        user["id"], today,
     )  # fmt: skip
+    previews = {
+        j["id"]: j["project_preview"] for j in upcoming_jobs(scheduler.db, user, today, now())
+        if j["date"] == today and j["status"] in ("pending", "running")
+    }
     names = {**STATUS_NAMES, "pending": "等待中", "running": "執行中"}
-    lines = [
-        f"{datetime.fromtimestamp(j['due_at'], scheduler.config.tz):%H:%M} "
-        f"{ACTIONS[j['action']]}：{names[j['status']]}"
-        for j in jobs
-    ]
-    return "\n".join(lines) or "今天沒有排定的打卡。"
+    lines = []
+    for j in jobs:
+        clock = datetime.fromtimestamp(j["due_at"], scheduler.config.tz)
+        status = "無法確認" if j["code"] == "unverified" else names[j["status"]]
+        line = f"{clock:%H:%M} {ACTIONS[j['action']]}：{status}"
+        if project := j["resolved_project"] or previews.get(j["id"]):
+            label = "預計：" if not j["resolved_project"] else ""
+            line += f" · {label}{discord.utils.escape_markdown(project)}"
+        lines.append(line)
+    text = "\n".join(lines) or "今天沒有排定的打卡。"
+    return text if len(text) <= 2000 else text[:1950] + "…\n請至面板查看完整紀錄。"
 
 
 class SkipButton(discord.ui.DynamicItem[discord.ui.Button], template=r"skip:(?P<job>\d+)"):
@@ -97,7 +116,9 @@ class Bot(discord.Client):
     async def on_ready(self) -> None:
         log.info("Discord bot connected as %s", self.user)
 
-    async def direct_message(self, discord_id: int, embed: dict, skip_job: int | None) -> str | None:
+    async def direct_message(
+        self, discord_id: int, embed: dict, skip_job: int | None, *, owner_id: int | None = None
+    ) -> str | None:
         """Returns an error text, or None when delivered."""
         if not self.is_ready():
             return "Discord bot 還沒連上"
@@ -107,6 +128,11 @@ class Bot(discord.Client):
             view.add_item(SkipButton(skip_job))
         try:
             user = self.get_user(discord_id) or await self.fetch_user(discord_id)
+            if not owner_id or not self.scheduler.db.one(
+                "SELECT 1 FROM users WHERE id = ? AND discord_id = ? AND disabled = 0",
+                owner_id, str(discord_id),
+            ):
+                return "私訊綁定已變更，請重新確認"
             await user.send(embed=discord.Embed.from_dict(embed), view=view)
         except discord.Forbidden:
             return "Discord 不允許私訊，請確認你和 bot 在同一個伺服器，並允許成員私訊"

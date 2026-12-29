@@ -1,25 +1,29 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { ACTIONS, change, clock, confirmAction, dayOf, onLeave, punch, relativeDay, store, toast } from '../store'
-import { advice, cause, matchesShift, overCap, result } from '../jobs'
+import { ACTIONS, change, clock, confirmAction, dayOf, isPunch, onLeave, relativeDay, store } from '../store'
+import { advice, cause, matchesShift, overCap, plannedProject, projectRule, result } from '../jobs'
+import { checkProjects } from '../projects'
 import { useTask } from '../useTask'
 import Dial from '../components/Dial.vue'
 import JobNote from '../components/JobNote.vue'
 import LeaveDialog from '../components/LeaveDialog.vue'
+import ManualPunch from '../components/ManualPunch.vue'
 import Status from '../components/Status.vue'
 
 defineProps({ section: String })
 const me = computed(() => store.me)
-const upcoming = computed(() => store.jobs.upcoming)
-const last = computed(() => store.jobs.last_punch)
+const upcoming = computed(() => store.jobs.upcoming.filter(j => isPunch(j.action)))
+const last = computed(() => isPunch(store.jobs.last_punch?.action) ? store.jobs.last_punch : null)
+const open = computed(() => me.value.open_projects || [])
 const recent = computed(() => store.jobs.history.slice(0, 5))
 const leave = ref(false)
 const expanded = ref(false)
 const { busy, error, run } = useTask()
-const manualIssue = ref(null)
-const { error: manualError, run: runManual } = useTask()
-const running = computed(() => store.running || upcoming.value.find(j => j.status === 'running')?.action)
+const manual = ref('')
+const running = computed(() => store.running || (!store.offline && upcoming.value.find(j => j.status === 'running')?.action))
 const next = computed(() => upcoming.value.find(j => j.status === 'pending'))
+const unresolved = job => !!job.project_error || (job.project_preview === null && !job.resolved_project && job.project_mode !== 'exact')
+const recordPlan = job => job.resolved_project || projectRule(job)
 const days = computed(() => {
   const groups = {}
   for (const job of upcoming.value) (groups[job.date] ??= []).push(job)
@@ -35,11 +39,13 @@ const spans = computed(() => {
 })
 const attendance = computed(() => {
   const seen = store.jobs.attendance
-  if (store.uncertain && store.uncertain !== 'check') return '待確認'
-  if (running.value && running.value !== 'check') return `正在${ACTIONS[running.value]}`
+  if (isPunch(store.uncertain)) return '待確認'
+  if (isPunch(running.value)) return `正在${ACTIONS[running.value]}`
+  if (seen && seen.code !== 'not_signed_in' && result(seen).problem) return '待確認'
+  // Signing out of one project says nothing about an open shift in another.
+  if (open.value.length) return seen && seen.date !== me.value.today ? '簽退待確認' : '簽到中'
   if (!seen) return next.value?.date === me.value.today && next.value.action === 'signin' ? '待簽到' : '尚無紀錄'
   if (seen.code === 'not_signed_in') return '未簽到'
-  if (result(seen).problem) return '待確認'
   if (seen.action === 'signin') return seen.date === me.value.today ? '簽到中' : '簽退待確認'
   return seen.date === me.value.today ? '已簽退' : '未簽到'
 })
@@ -69,11 +75,21 @@ const nextNote = computed(() => {
   if (!next.value) return todayNote.value
   if (blocked.value) return me.value.cred_error || !me.value.cred_mode ? '更新登入資料後才能打卡' : '請確認排程狀態'
   if (overCap(next.value)) return '預計超過上限，不會簽到'
+  if (unresolved(next.value)) return '請核對計畫清單與排班'
   if (onLeave(me.value.today) && next.value.date === me.value.today && next.value.action === 'signout') return '今天請假，原班仍會簽退'
   return next.value.date !== me.value.today ? todayNote.value : countdown.value
 })
-const used = computed(() => Math.min(1, me.value.worked_seconds / (3600 * me.value.monthly_cap)))
-const planMissing = computed(() => !me.value.cred_mode || !store.schedule.shifts.length)
+const used = computed(() => me.value.monthly_cap ? Math.min(1, me.value.worked_seconds / (3600 * me.value.monthly_cap)) : 0)
+const listMissing = computed(() => me.value.cred_mode && !me.value.cred_error && me.value.projects_at == null)
+const planMissing = computed(() => listMissing.value || !me.value.cred_mode || !store.schedule.shifts.length)
+
+function loadProjects() {
+  const from = location.hash
+  run(async () => {
+    await checkProjects()
+    if (store.me && store.test && location.hash === from) location.hash = '#settings/work'
+  })
+}
 
 async function toggleEnabled() {
   const enabled = !me.value.enabled
@@ -85,9 +101,15 @@ async function toggleEnabled() {
 }
 
 function restoreIssue(job) {
+  if (job.due_at <= store.now) return '已過期'
   if (!me.value.enabled) return '請先恢復自動打卡'
   if (onLeave(job.date)) return '請先取消請假'
   const pair = upcoming.value.filter(j => j.date === job.date && j.shift_id === job.shift_id && j.status === 'skipped')
+  if (job.action === 'signout') {
+    const mate = j => j.date === job.date && j.shift_id === job.shift_id && j.action === 'signin'
+    const signin = upcoming.value.find(mate) || store.jobs.history.find(mate)
+    if (signin?.status === 'skipped' && signin.due_at <= store.now) return '原簽到已過期'
+  }
   if (!pair.every(matchesShift)) return '原班表已變更'
   return ''
 }
@@ -98,21 +120,15 @@ async function toggleSkip(job) {
     ? same.some(j => j.status === 'skipped') ? '同一班尚未到期的簽到、簽退都會恢復。' : '這次打卡將依原定時間執行。'
     : job.action === 'signin' ? '同一班的簽退也會一起跳過。' : '簽到不受影響。已簽到請自行簽退。'
   const verb = restore ? '恢復' : '跳過'
-  if (!await confirmAction(`${verb} ${dayOf(job.date)} ${clock(job.due_at)} 的${ACTIONS[job.action]}？`, effect, `確定${verb}`)) return
+  if (!await confirmAction(`${verb} ${dayOf(job.date)} ${clock(job.due_at)} 的${ACTIONS[job.action]}？`,
+    `${plannedProject(job)}。${effect}`, `確定${verb}`)) return
+  const current = upcoming.value.find(j => j.id === job.id)
+  if (!current || current.status !== job.status || current.due_at !== job.due_at
+    || plannedProject(current) !== plannedProject(job) || (restore && restoreIssue(current))) {
+    error.value = '這次打卡已變更或過期，請重新核對。'
+    return
+  }
   run(() => change('POST', `/jobs/${job.id}/${restore ? 'unskip' : 'skip'}`, {}, `已${verb}這次打卡`))
-}
-async function manual(action) {
-  const name = ACTIONS[action]
-  const reminder = attendance.value.includes('確認') ? '上次狀態不明，請先查人事系統。' : ''
-  if (!await confirmAction(`現在手動${name}？`, `${reminder}「${me.value.project}」會在人事系統留下真實工時紀錄，不會更動原排程。`, `確認${name}`)) return
-  store.toast = null
-  manualIssue.value = null
-  runManual(async () => {
-    const job = await punch(action)
-    if (!job) return
-    if (result(job).problem) manualIssue.value = job
-    else toast(`${name}：${result(job).label}`)
-  })
 }
 </script>
 
@@ -135,27 +151,43 @@ async function manual(action) {
           <Icon :name="!me.enabled ? 'pause' : blocked ? 'alert' : 'auto'" :size="16" />{{ automation }}
         </span>
         <h2 :class="{ warn: attendance.includes('確認') }">{{ attendance }}</h2>
+        <details v-if="open.length" class="open-plans">
+          <summary>
+            <span class="clip" :title="open[0]">{{ open[0] }}</span>
+            <span v-if="open.length > 1" class="nowrap">等 {{ open.length }} 項</span>
+            <Icon name="chevron" class="chevron" :size="15" />
+          </summary>
+          <p class="hint">面板尚未記錄簽退：</p>
+          <ul><li v-for="name in open" :key="name">{{ name }}</li></ul>
+        </details>
         <div v-if="last" class="last">
-          <span>{{ relativeDay(last.date) }} <span class="time">{{ clock(last.finished_at || last.due_at) }}</span> {{ last.status === 'already' ? '' : ACTIONS[last.action] }}</span>
-          <Status :job="last" />
+          <span>上次：{{ relativeDay(last.date) }} <span class="time">{{ clock(last.finished_at || last.due_at) }}</span></span>
+          <span class="last-result">{{ last.status === 'already' ? '' : ACTIONS[last.action] }}<Status :job="last" /></span>
+          <small v-if="open.length !== 1 || last.resolved_project !== open[0]" class="clip" :title="recordPlan(last)">{{ recordPlan(last) }}</small>
         </div>
         <p v-else-if="next" class="hint">尚無打卡紀錄</p>
+        <button class="bare compact accent inspect" title="查詢人事系統簽到狀態，不會打卡" aria-haspopup="dialog" :aria-disabled="!!(busy || running)"
+          @click="!busy && !running && (manual = 'inspect')">
+          <Icon :name="running === 'inspect' ? 'refresh' : 'clock'" :class="{ spin: running === 'inspect' }" :size="16" />
+          {{ running === 'inspect' ? '查詢中…' : '唯讀查詢' }}
+        </button>
       </div>
       <div class="next">
         <div>
           <p v-if="!me.enabled" class="next-main">排程暫停中</p>
           <p v-else-if="next" class="next-main">
             {{ relativeDay(next.date) }} <b class="time">{{ clock(next.due_at) }}</b>
-            {{ blocked || overCap(next) ? '預排' : '自動' }}{{ ACTIONS[next.action] }}
+            {{ blocked || overCap(next) || unresolved(next) ? '預排' : '自動' }}{{ ACTIONS[next.action] }}
           </p>
           <p v-else class="next-main">七天內無待打卡項目</p>
-          <p class="hint" :class="{ warn: next && overCap(next) }">{{ nextNote }}</p>
+          <p class="hint" :class="{ warn: next && (overCap(next) || unresolved(next)) }">{{ nextNote }}</p>
         </div>
         <button v-if="next && me.enabled" class="bare accent compact shortcut" @click="!busy && toggleSkip(next)">跳過<Icon name="skip" :size="16" /></button>
+        <p v-if="next && me.enabled" class="clip next-plan" :title="plannedProject(next)">{{ plannedProject(next) }}</p>
       </div>
     </section>
 
-    <section v-if="last && result(last).problem || me.cred_error || me.notify_error || stalled || attendance === '簽退待確認' || planMissing" class="alerts stack tight">
+    <section v-if="last && result(last).problem || me.cred_error || me.project_error || me.notify_error || stalled || attendance === '簽退待確認' || planMissing" class="alerts stack tight">
       <div v-if="last && result(last).problem" class="notice" :class="result(last).tone" role="alert">
         <Icon :name="result(last).icon" />
         <div class="grow">
@@ -167,11 +199,22 @@ async function manual(action) {
         <a v-else href="#history">查看紀錄</a>
       </div>
       <div v-if="attendance === '簽退待確認'" class="notice warn"><Icon name="alert" />先前的簽到沒有對應的簽退，請到人事系統核對。</div>
+      <div v-if="me.project_error" class="notice warn">
+        <Icon name="work" /><div class="grow"><b>預設計畫待確認</b><p>{{ me.project_error }}</p></div>
+        <a href="#settings/work">修正預設計畫</a>
+      </div>
       <div v-if="stalled && !store.offline" class="notice bad"><Icon name="alarm" />排程超過一分鐘未回應，請通知管理員並確認打卡紀錄。</div>
       <div v-if="me.cred_error && (!last || advice(last)[1] !== 'portal')" class="notice bad">
         <Icon name="lock" /><p class="grow">{{ me.cred_error }}。更新前無法打卡。</p><a href="#settings/portal">更新登入資料</a>
       </div>
-      <div v-else-if="planMissing" class="notice accent">
+      <div v-else-if="listMissing" class="notice accent">
+        <Icon name="work" />
+        <div class="grow"><b>選擇打卡計畫</b><p>用已存的 Portal 資料讀取清單，不會打卡。</p></div>
+        <button class="compact primary" :disabled="busy || !!running || !!store.offline" @click="loadProjects">
+          {{ running === 'check' ? '讀取中…' : '載入清單' }}
+        </button>
+      </div>
+      <div v-else-if="planMissing && !me.project_error && !me.cred_error" class="notice accent">
         <Icon name="schedule" /><b class="grow">{{ !me.cred_mode ? '先測試 Portal 登入' : '還沒有排班' }}</b>
         <a :href="!me.cred_mode ? '#setup' : '#setup/schedule'">繼續設定<Icon name="right" /></a>
       </div>
@@ -181,29 +224,31 @@ async function manual(action) {
     </section>
 
     <section class="surface pad month stack">
-      <div class="spread"><h2>本月工時</h2><a class="square muted" href="#settings/work" title="設定每月上限" aria-label="設定每月上限"><Icon name="settings" /></a></div>
+      <div class="spread">
+        <h2>本月工時</h2>
+        <div class="actions">
+          <a href="#history/hours">計畫明細<Icon name="right" :size="16" /></a>
+          <a class="square muted" href="#settings/work" title="設定每月上限" aria-label="設定每月上限"><Icon name="settings" /></a>
+        </div>
+      </div>
       <div class="hours"><b class="time">{{ me.worked_hours.toFixed(1) }}</b><span v-if="me.monthly_cap"> / {{ me.monthly_cap }}</span> 小時</div>
       <div v-if="me.monthly_cap" class="meter" role="meter" aria-label="本月工時" :aria-valuenow="Math.min(me.worked_hours, me.monthly_cap)" :aria-valuemax="me.monthly_cap">
         <span v-for="n in 40" :key="n" :class="{ filled: n <= Math.round(used * 40), full: used >= 1 }"></span>
       </div>
-      <p class="hint">{{ me.monthly_cap && used >= 1 ? '已達上限，暫不簽到。' : '' }}僅計面板紀錄，以人事系統為準。</p>
+      <p class="hint"><span v-if="used >= 1" class="warn">已達上限，暫不簽到。</span>合計所有計畫的配對工時，以人事系統為準。</p>
       <div class="rule stack tight">
-        <h2>手動打卡</h2>
+        <div class="spread">
+          <h2>手動打卡</h2>
+          <a v-if="me.cred_mode && !listMissing" href="#settings/work">切換預設計畫<Icon name="right" :size="16" /></a>
+        </div>
         <div class="actions punch">
           <button v-for="name in ['signin', 'signout']" :key="name" :aria-disabled="!!(busy || running || store.offline || me.cred_error || !me.cred_mode)"
-            :disabled="!!(store.offline || me.cred_error || !me.cred_mode)" @click="!busy && !running && manual(name)">
+            aria-haspopup="dialog" :disabled="!!(store.offline || me.cred_error || !me.cred_mode)" @click="!busy && !running && (manual = name)">
             <Icon :name="running === name ? 'refresh' : name" :class="{ spin: running === name }" />{{ ACTIONS[name] }}{{ running === name ? '中…' : '' }}
           </button>
         </div>
         <p v-if="!me.cred_mode || me.cred_error" class="hint">請先更新登入資料。</p>
-        <p v-if="manualError" class="error" role="alert">{{ manualError }}</p>
-        <div v-if="manualIssue" class="stack tight" role="alert">
-          <div class="actions">
-            <b>{{ clock(manualIssue.due_at) }} {{ ACTIONS[manualIssue.action] }}</b>
-            <Status :job="manualIssue" />
-          </div>
-          <JobNote :job="manualIssue" summary />
-        </div>
+        <p v-else-if="open.length" class="hint">簽退時優先使用原簽到計畫。</p>
       </div>
     </section>
 
@@ -212,24 +257,30 @@ async function manual(action) {
       <div v-if="!days.length" class="empty">
         <Icon name="schedule" :size="30" />{{ me.enabled ? '這週沒有待打卡項目' : '已暫停自動打卡' }}
       </div>
-      <div v-for="([date, jobs], i) in days" :key="date" class="agenda-day" :class="{ later: i > 0 && !expanded }">
+      <div v-for="([date, jobs], i) in days" :id="`agenda-${date}`" :key="date" class="agenda-day" :class="{ later: i > 0 && !expanded }">
         <h3><span>{{ dayOf(date) }}</span><small v-if="date === me.today" class="good">今天</small></h3>
         <ul>
           <li v-for="job in jobs" :key="job.id">
-            <span class="time" :class="{ strike: job.status === 'skipped' }">{{ clock(job.due_at) }}</span>
-            <span>{{ ACTIONS[job.action] }}</span>
-            <div class="grow">
-              <span v-if="job.status === 'pending' && overCap(job)" class="status warn">可能超限</span>
-              <Status v-else :job="job" />
+            <div class="grow slot">
+              <div class="actions">
+                <span class="time" :class="{ strike: job.status === 'skipped' }">{{ clock(job.due_at) }}</span>
+                <span>{{ ACTIONS[job.action] }}</span>
+                <span v-if="job.status === 'pending' && overCap(job)" class="status warn">可能超限</span>
+                <span v-else-if="job.status === 'pending' && unresolved(job)" class="status warn">待確認</span>
+                <Status v-else :job="job" />
+              </div>
+              <small>{{ plannedProject(job) }}</small>
+              <small v-if="job.status === 'pending' && job.project_error && job.project_error !== me.project_error" class="warn">{{ job.project_error }}</small>
             </div>
             <small v-if="job.status === 'skipped' && restoreIssue(job)" class="restore-note">{{ restoreIssue(job) }}</small>
             <button v-else-if="job.status !== 'running'" class="compact" :aria-disabled="busy"
-              :aria-label="`${job.status === 'skipped' ? '恢復' : '跳過'} ${dayOf(date)} ${clock(job.due_at)} ${ACTIONS[job.action]}`"
+              :aria-label="`${job.status === 'skipped' ? '恢復' : '跳過'} ${dayOf(date)} ${clock(job.due_at)} ${ACTIONS[job.action]}，${plannedProject(job)}`"
               @click="!busy && toggleSkip(job)">{{ job.status === 'skipped' ? '恢復' : '跳過' }}</button>
           </li>
         </ul>
       </div>
-      <button v-if="days.length > 1" class="more-days bare accent" :aria-expanded="expanded" @click="expanded = !expanded">
+      <button v-if="days.length > 1" class="more-days bare accent" :aria-expanded="expanded"
+        :aria-controls="days.slice(1).map(([date]) => `agenda-${date}`).join(' ')" @click="expanded = !expanded">
         {{ expanded ? '收合班表' : `展開其餘 ${days.length - 1} 天` }}<Icon name="chevron" :size="16" />
       </button>
     </section>
@@ -238,7 +289,10 @@ async function manual(action) {
       <div class="spread"><h2>最近紀錄</h2><a href="#history">全部<Icon name="right" :size="17" /></a></div>
       <ul v-if="recent.length">
         <li v-for="j in recent" :key="j.id">
-          <div class="grow"><b>{{ ACTIONS[j.action] }}</b><small>{{ relativeDay(j.date) }} {{ clock(j.due_at) }}</small></div>
+          <div class="grow">
+            <b>{{ ACTIONS[j.action] }}</b> <small>{{ relativeDay(j.date) }} {{ clock(j.action === 'inspect' && j.finished_at ? j.finished_at : j.due_at) }}</small>
+            <small class="clip" :title="recordPlan(j)">{{ recordPlan(j) }}</small>
+          </div>
           <Status :job="j" />
         </li>
       </ul>
@@ -247,9 +301,10 @@ async function manual(action) {
     </section>
   </div>
   <LeaveDialog v-if="leave" @close="leave = false" />
+  <ManualPunch v-if="manual" :action="manual" :locked="!!(busy || running)" :uncertain="attendance.includes('確認')" @close="manual = ''" />
 </template>
 
-<style>
+<style scoped>
 .dash-title .long { margin-left: -7px; }
 .dash-title .hint { padding: 4px 0 0 6px; font-size: 1rem; }
 .overview {
@@ -268,13 +323,24 @@ async function manual(action) {
 }
 .hero .dial { grid-row: 1 / 3; width: 100%; max-width: 315px; justify-self: center; }
 .hero .dial::before, .hero .dial::after { mask-image: linear-gradient(90deg, black 60%, transparent); }
-.current { position: relative; }
+.clip { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.current { position: relative; min-width: 0; }
 .current h2 { margin: 14px 0 10px; font-size: clamp(1.75rem, 3vw, 2.375rem); letter-spacing: .02em; }
+.current:has(.open-plans) h2 { margin-bottom: 0; }
+.open-plans { margin-bottom: 4px; }
+.open-plans summary { font-weight: 600; gap: 5px; }
+.open-plans ul { margin-block: 6px 12px; font-size: .875rem; }
+.open-plans li { border-left: 2px solid var(--arc); padding-left: 8px; }
+.open-plans li + li { margin-top: 6px; }
+.inspect { margin: 0 0 -6px -8px; }
 .last { color: var(--muted); font-size: .9375rem; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.last-result { display: flex; gap: 7px; align-items: center; }
 .last .time { color: var(--ink); }
+.last small { flex-basis: 100%; }
 .next {
   position: relative;
-  padding-block: 20px 10px;
+  min-width: 0;
+  padding-block: 16px 6px;
   margin-top: 14px;
   border-top: 1px dashed color-mix(in srgb, var(--muted) 45%, transparent);
   display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
@@ -282,6 +348,7 @@ async function manual(action) {
 .next-main { font-size: 1rem; font-weight: 600; }
 .next-main .time { font-size: 1.5rem; color: var(--violet); }
 .next .hint { margin-top: 4px; }
+.next-plan { flex-basis: 100%; font-size: .875rem; color: var(--violet); }
 .alerts { grid-area: alerts; }
 .month { grid-area: month; gap: 12px; align-self: stretch; align-content: space-between; }
 .month > .spread { margin: -8px -9px -8px 0; }
@@ -302,7 +369,9 @@ async function manual(action) {
 .agenda-day h3 { display: flex; flex-direction: column; gap: 5px; padding-top: 18px; font-size: .9375rem; }
 .agenda-day li, .recent li { display: flex; align-items: center; gap: 16px; min-height: 58px; font-size: .9375rem; }
 .agenda-day .time { font-size: 1.125rem; font-weight: 600; }
-.agenda-day .grow { padding-left: 4%; }
+.slot { padding-block: 9px; }
+.slot .actions { gap: 4px 16px; }
+.slot small { display: block; margin-top: 2px; font-size: .875rem; }
 .agenda-day .strike { color: var(--muted); text-decoration: line-through; }
 .agenda-day li { position: relative; padding-left: 26px; }
 .agenda-day li::before, .agenda-day li:not(:last-child)::after {
@@ -318,7 +387,7 @@ async function manual(action) {
 .restore-note { max-width: 7em; }
 .recent { grid-area: recent; }
 .recent li { border-top: 1px solid var(--hair); padding: 12px 0; }
-.recent small { display: block; }
+.recent small.clip { margin-top: 3px; }
 @media (max-width: 1060px) {
   .hero { column-gap: 3%; grid-template-columns: minmax(0, .85fr) minmax(0, 1fr); }
   .agenda-day { grid-template-columns: 110px minmax(0, 1fr); }
@@ -342,7 +411,7 @@ async function manual(action) {
   .agenda-day { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .agenda-day h3 { flex-direction: row; align-items: center; gap: 10px; padding: 4px 0 0; }
   .agenda-day li { gap: 12px; min-height: 54px; }
-  .agenda-day .grow { padding-left: 0; }
+  .slot .actions { column-gap: 12px; }
   .agenda-day .time { font-size: 1rem; }
 }
 @media (max-width: 620px) {
@@ -351,8 +420,8 @@ async function manual(action) {
   .next { grid-column: 1 / -1; padding: 13px 0 0; margin-top: 18px; }
   .shortcut { padding-inline: 6px; }
   .current h2 { font-size: clamp(1.375rem, 6.6vw, 1.75rem); margin: 7px 0 6px; }
-  .last, .current .hint, .current .status { font-size: .8125rem; }
-  .last { display: grid; }
+  .last, .current .hint, .current .status, .open-plans summary { font-size: .8125rem; }
+  .last { display: grid; grid-template-columns: minmax(0, 1fr); }
   .agenda-day li { padding-left: 20px; }
   .current .status { gap: 4px; }
   .next-main .time { font-size: 1.25rem; }
@@ -362,9 +431,14 @@ async function manual(action) {
   .agenda-day li { gap: 9px; font-size: .875rem; flex-wrap: wrap; padding-left: 0; }
   .agenda-day li::before, .agenda-day li:not(:last-child)::after { display: none; }
   .agenda-day .status { font-size: .8125rem; gap: 3px; }
+  .slot .actions { column-gap: 9px; }
+  .slot small, .next-plan { font-size: .8125rem; }
   .agenda-day li .compact { padding-inline: 9px; }
   .restore-note { flex-basis: 100%; max-width: none; padding-bottom: 8px; }
-  .current h2 { font-size: 1.25rem; }
+  .current h2 { font-size: 1.25rem; margin-top: 4px; }
+  .open-plans { margin: -2px 0 0; }
+  .last { row-gap: 2px; }
+  .next { padding-top: 9px; margin-top: 10px; gap: 4px; }
   .current .status { white-space: normal; }
   .dash-title button { padding-inline: 9px; }
 }

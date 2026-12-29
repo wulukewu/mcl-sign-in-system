@@ -6,6 +6,7 @@ Run it alone with: python -m tests.mock_site
 """
 
 from dataclasses import dataclass, field
+from html import escape
 
 import pyotp
 from fastapi import FastAPI, Form, Request
@@ -16,7 +17,8 @@ ACCOUNT, PASSWORD, OTP = "110201000", "portal-password", "JBSWY3DPEHPK3PXP"
 
 @dataclass
 class State:
-    signed_in: bool = False
+    signed_in_projects: set[str] = field(default_factory=set)
+    opened_projects: list[str] = field(default_factory=list)
     submissions: list = field(default_factory=list)
     logins: int = 0
     captcha: bool = False
@@ -24,8 +26,23 @@ class State:
     alert: str = ""
     ignore_submit: bool = False  # the button "works" but nothing is recorded
     fail_lists: int = 0  # respond slowly this many times
-    projects: list = field(default_factory=lambda: ["計畫：數學系教學創新精進計畫", "計畫：其他單位"])
+    projects: list[str] = field(default_factory=lambda: ["計畫：數學系教學創新精進計畫", "計畫：其他單位"])
+    projects_after_submit: list[str] | None = None
+    extra_rows: str = ""
+    extra_controls: str = ""
     remember: int = 1
+
+    @property
+    def signed_in(self) -> bool:
+        """Shortcut for the first project in single-project tests."""
+        return bool(self.projects) and self.projects[0] in self.signed_in_projects
+
+    @signed_in.setter
+    def signed_in(self, value: bool) -> None:
+        if value:
+            self.signed_in_projects.add(self.projects[0])
+        else:
+            self.signed_in_projects.discard(self.projects[0])
 
 
 def page(body: str) -> HTMLResponse:
@@ -111,23 +128,36 @@ def create_mock(state: State) -> FastAPI:
             await asyncio.sleep(4)
         if state.alert:
             return page(f"<form id=form1><div>{state.alert}</div></form>")
-        rows = "".join(
-            f"<tr><td>{i}</td><td>{name}</td><td><a class='btn btn-default' href='/HumanSys/student/add/{i}'>"
-            "新增簽到</a></td></tr>"
-            for i, name in enumerate(state.projects)
-        )
+        rows = state.extra_rows
+        for i, name in enumerate(state.projects):
+            path = f"/HumanSys/student/add/{i}"
+            # Exercise the legacy class selector and the text-only link without an href.
+            if i % 2:
+                link = f"""<a onclick="location.href='{path}'">新增簽到</a>"""
+            else:
+                link = f"<a class='btn btn-default' href='{path}'>打卡</a>"
+            rows += f"<tr><td>{i}</td><td>{escape(name)}</td><td>{link}</td></tr>"
         return page(f"<table><tr><th>#</th><th>計畫</th><th></th></tr>{rows}</table>")
 
     @app.get("/HumanSys/student/add/{index}")
     def add(index: int):
-        if state.signed_in:
+        project = state.projects[index]
+        state.opened_projects.append(project)
+        # Simulate a preceding project's inactive modal, including duplicate control IDs.
+        inactive = ""
+        if index:
+            inactive = (
+                "<div hidden><textarea id=AttendWork></textarea>"
+                "<button id=signin>簽到</button><button id=signout>簽退</button></div>"
+            )
+        if project in state.signed_in_projects:
             button = "<button type=button id=signout onclick=\"go('signout')\">簽退</button>"
         else:
             button = "<button type=button id=signin onclick=\"go('signin')\">簽到</button>"
         return page(
-            f"<textarea id=AttendWork></textarea>{button}<script>"
+            f"{inactive}<main><textarea id=AttendWork></textarea>{button}{state.extra_controls}</main><script>"
             "async function go(a){if(!confirm('確定？'))return;"
-            "const f=new FormData();f.set('action',a);f.set('work',document.getElementById('AttendWork').value);"
+            "const f=new FormData();f.set('action',a);f.set('work',document.querySelector('main #AttendWork').value);"
             f"f.set('project','{index}');"
             "await fetch('/HumanSys/student/save',{method:'POST',body:f})}</script>"
         )
@@ -137,9 +167,15 @@ def create_mock(state: State) -> FastAPI:
         import asyncio
 
         await asyncio.sleep(0.3)
-        state.submissions.append((action, state.projects[int(project)], work))
+        name = state.projects[int(project)]
+        state.submissions.append((action, name, work))
         if not state.ignore_submit:
-            state.signed_in = action == "signin"
+            if action == "signin":
+                state.signed_in_projects.add(name)
+            else:
+                state.signed_in_projects.discard(name)
+        if state.projects_after_submit is not None:
+            state.projects, state.projects_after_submit = state.projects_after_submit, None
         return {"ok": True}
 
     return app

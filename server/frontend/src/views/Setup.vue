@@ -1,17 +1,23 @@
 <script setup>
-import { computed } from 'vue'
+import { ref, watch } from 'vue'
 import { store } from '../store'
+import { canSchedule } from '../projects'
 import Portal from '../components/Portal.vue'
 import ShiftForm from '../components/ShiftForm.vue'
 import Notifications from '../components/Notifications.vue'
 
 const props = defineProps({ section: String })
-const steps = ['測試登入', '排班', '通知']
-const step = computed(() => {
-  if (store.me.cred_error || !store.me.cred_mode) return 0
-  if (props.section === 'notify' && store.schedule.shifts.length) return 2
-  return props.section === 'schedule' ? 1 : 0
-})
+const steps = ['登入與計畫', '排班', '通知']
+const step = ref(0)
+// Validate a deep link once, not on each poll while someone is editing a shift.
+watch(() => props.section, section => {
+  if (section === 'schedule' && canSchedule(store.me)) step.value = 1
+  else if (section === 'notify' && store.schedule.shifts.length && store.me.cred_mode && !store.me.cred_error) step.value = 2
+  else {
+    step.value = 0
+    if (section) location.replace('#setup')
+  }
+}, { immediate: true })
 function proceed() {
   location.hash = '#setup/notify'
 }
@@ -28,7 +34,7 @@ function proceed() {
     <div class="surface pad stack">
       <Portal v-if="step === 0" setup />
       <template v-else-if="step === 1">
-        <h2>加入班次</h2>
+        <div class="spread"><h2>加入班次</h2><a href="#setup">更改預設計畫</a></div>
         <ShiftForm setup @saved="proceed" />
         <a v-if="store.schedule.shifts.length" href="#setup/notify">沿用目前班表，前往通知設定<Icon name="right" /></a>
       </template>
@@ -40,7 +46,7 @@ function proceed() {
   </div>
 </template>
 
-<style>
+<style scoped>
 .setup { width: min(100%, 610px); margin-inline: auto; }
 .steps { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
 .steps li { display: flex; gap: 9px; align-items: center; font-size: .9375rem; white-space: nowrap; color: var(--muted); }

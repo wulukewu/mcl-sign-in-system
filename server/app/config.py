@@ -36,7 +36,7 @@ class Config:
     retry_seconds: int = field(default_factory=lambda: _int("RETRY_SECONDS", 30))
     keep_screenshot_days: int = field(default_factory=lambda: _int("KEEP_SCREENSHOT_DAYS", 14))
 
-    default_project: str = field(default_factory=lambda: os.getenv("DEFAULT_PROJECT") or "計畫：數學系")
+    default_project: str = field(default_factory=lambda: os.getenv("DEFAULT_PROJECT", "").strip())
     default_content: str = field(default_factory=lambda: os.getenv("DEFAULT_CONTENT") or "MCL工讀")
 
     discord_bot_token: str = field(default_factory=lambda: os.getenv("DISCORD_BOT_TOKEN", ""))

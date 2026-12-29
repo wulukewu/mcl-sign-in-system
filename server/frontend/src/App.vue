@@ -103,7 +103,7 @@ async function logout() {
     <Auth v-else-if="store.ready && !store.me" @enter="readHash" />
     <template v-else-if="store.me">
       <div v-if="store.uncertain" class="notice warn" role="alert">
-        <Icon name="question" /><p class="grow">{{ store.uncertain === 'check' ? '測試結果尚未取得，請查看紀錄。' : '打卡結果不明，請先查人事系統，勿重複送出。' }}</p>
+        <Icon name="question" /><p class="grow">{{ ['check', 'inspect'].includes(store.uncertain) ? '尚未取得查詢結果，請查看紀錄。' : '打卡結果不明，請先查人事系統，勿重複送出。' }}</p>
         <a href="#history" @click="store.uncertain = ''">查看紀錄</a>
       </div>
       <component :is="pages[page][1]" :section="route[1]" />

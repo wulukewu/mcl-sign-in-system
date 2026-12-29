@@ -99,36 +99,41 @@ export async function change(method, path, body, message) {
   if (message && store.me) toast(message)
 }
 
-export async function punch(action) {
+export const isPunch = action => action === 'signin' || action === 'signout'
+
+export async function punch(action, { project, content } = {}) {
   if (store.running) throw new Error('上一個動作還在執行。')
   const session = store.me.id
   store.running = action
-  store.uncertain = ''
+  // A read-only request cannot settle a previous punch whose response was lost.
+  if (isPunch(action) || !isPunch(store.uncertain)) store.uncertain = ''
   let id
   try {
-    ;({ id } = await api('POST', '/punch', { action }))
+    ;({ id } = await api('POST', '/punch', { action, project, content }))
     for (;;) {
       await new Promise(done => setTimeout(done, 1200))
       if (store.me?.id !== session) return
       const job = await api('GET', `/jobs/${id}`)
+      if (store.me?.id !== session) return
       if (job.status !== 'running' && job.status !== 'pending') return job
     }
   } catch (error) {
     if (store.me?.id === session && (id || !error.status || error.status >= 500)) {
-      store.uncertain = action
+      if (!isPunch(store.uncertain)) store.uncertain = action
+      if (action === 'inspect') throw new Error('未取得查詢結果，請查看紀錄或重新查詢。')
       throw new Error(action === 'check' ? '測試結果尚未取得。' : '未取得打卡結果，請先查紀錄。')
     }
     throw error
   } finally {
     if (store.me?.id === session) {
       await refresh()
-      store.running = ''
+      if (store.me?.id === session) store.running = ''
     }
   }
 }
 
 export const WEEKDAYS = ['週一', '週二', '週三', '週四', '週五', '週六', '週日']
-export const ACTIONS = { signin: '簽到', signout: '簽退', check: '測試登入' }
+export const ACTIONS = { signin: '簽到', signout: '簽退', check: '測試登入', inspect: '唯讀查詢' }
 const formatters = new Map()
 export function clock(epoch, zone = store.me?.tz) {
   if (!formatters.has(zone)) formatters.set(zone, new Intl.DateTimeFormat('zh-TW', {

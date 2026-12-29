@@ -8,10 +8,13 @@ import Notifications from '../components/Notifications.vue'
 
 const props = defineProps({ section: String })
 const sections = {
-  portal: ['Portal 登入', 'portal'], work: ['打卡設定', 'work'],
+  portal: ['Portal 登入', 'portal'], work: ['打卡計畫', 'work'],
   notify: ['通知', 'notify'], password: ['面板密碼', 'lock'],
 }
 const selected = computed(() => Object.hasOwn(sections, props.section) ? props.section : 'portal')
+const issues = computed(() => ({
+  portal: store.me.cred_error, work: store.me.project_error, notify: store.me.notify_error,
+}))
 const pass = reactive({ current: '', new: '' })
 const { busy, error, run } = useTask()
 function update() {
@@ -30,7 +33,7 @@ function update() {
       <a v-for="([name, icon], key) in sections" :key="key" :href="`#settings/${key}`"
         :aria-current="selected === key ? 'page' : undefined">
         <Icon :name="icon" />{{ name }}
-        <Icon v-if="key === 'portal' && store.me.cred_error || key === 'notify' && store.me.notify_error" name="alert" class="warn" />
+        <template v-if="issues[key]"><Icon name="alert" class="warn" /><span class="sr-only">需要處理</span></template>
       </a>
     </nav>
     <div class="surface pad">
@@ -54,7 +57,7 @@ function update() {
   </div>
 </template>
 
-<style>
+<style scoped>
 .settings { display: grid; grid-template-columns: minmax(200px, 26%) minmax(0, 650px); gap: 34px; }
 .sections { display: flex; flex-direction: column; gap: 6px; }
 .sections a {

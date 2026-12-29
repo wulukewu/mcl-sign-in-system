@@ -2,9 +2,10 @@
 
 import sqlite3
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA = """
+SCHEMA_V1 = """
 CREATE TABLE users (
     id INTEGER PRIMARY KEY,
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -67,7 +68,7 @@ CREATE TABLE jobs (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     shift_id INTEGER,           -- NULL for manual jobs
     date TEXT NOT NULL,
-    action TEXT NOT NULL,       -- signin | signout | check
+    action TEXT NOT NULL,       -- signin | signout | check | inspect
     due_at INTEGER NOT NULL,
     status TEXT NOT NULL,       -- pending | running | success | already | skipped | missed | capped | failed
     code TEXT NOT NULL DEFAULT '',
@@ -81,7 +82,27 @@ CREATE TABLE jobs (
 CREATE INDEX jobs_due ON jobs(status, due_at);
 CREATE INDEX jobs_user ON jobs(user_id, due_at);
 """
-VERSION = 1
+
+# Existing accounts used a unique substring. Never silently switch them to a
+# positional or automatic choice, even if their old selection is now missing.
+PROJECTS_V2 = """
+ALTER TABLE users ADD COLUMN project_mode TEXT NOT NULL DEFAULT 'keyword'
+    CHECK (project_mode IN ('auto', 'first', 'keyword', 'exact'));
+ALTER TABLE users ADD COLUMN projects_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE users ADD COLUMN projects_at INTEGER;
+ALTER TABLE shifts ADD COLUMN project TEXT;
+ALTER TABLE shifts ADD COLUMN content TEXT;
+ALTER TABLE jobs ADD COLUMN project_mode TEXT;
+ALTER TABLE jobs ADD COLUMN project TEXT;
+ALTER TABLE jobs ADD COLUMN content TEXT;
+ALTER TABLE jobs ADD COLUMN resolved_project TEXT;
+ALTER TABLE jobs ADD COLUMN observed_state TEXT;
+CREATE INDEX jobs_by_day ON jobs(user_id, date, finished_at);
+-- Leave all v1 job names/rules NULL. The current user preference cannot
+-- prove which project an earlier sign-in actually used.
+"""
+MIGRATIONS = (SCHEMA_V1, PROJECTS_V2)
+VERSION = len(MIGRATIONS)
 
 
 def now() -> int:
@@ -97,10 +118,20 @@ class Database:
         self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.execute("PRAGMA foreign_keys = ON")
         current = self.conn.execute("PRAGMA user_version").fetchone()[0]
-        if current == 0:
-            self.conn.executescript(f"BEGIN; {SCHEMA} PRAGMA user_version = {VERSION}; COMMIT;")
-        elif current != VERSION:
+        if not 0 <= current <= VERSION:
+            self.conn.close()
             raise RuntimeError(f"Database version {current} is not supported by this build")
+        if current < VERSION:
+            changes = "\n".join(MIGRATIONS[current:])
+            with self.conn:
+                self.conn.executescript(f"BEGIN IMMEDIATE; {changes} PRAGMA user_version = {VERSION}; COMMIT;")
+
+    @contextmanager
+    def transaction(self):
+        """Keep a synchronous batch atomic. Never await while holding this connection."""
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            yield
 
     def run(self, sql: str, *args) -> sqlite3.Cursor:
         return self.conn.execute(sql, args)

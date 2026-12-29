@@ -16,7 +16,7 @@ An auto sign-in/sign-out system for NCU HumanSys.
 ## Two Ways to Run
 
 - **GitHub Actions or a one-off container** (this page): one person, one action per run.
-- **Self-hosted server** ([server/README.md](server/README.md), in Chinese): an always-on service with a web panel, per-user schedules, optional WireGuard, and Discord notifications. It verifies each punch and stops on a CAPTCHA instead of solving it.
+- **Self-hosted server** ([server/README.md](server/README.md), in Chinese): an always-on web panel with per-user schedules, project selection by shift, monthly hours by project, optional WireGuard, and Discord notifications. It verifies each punch, keeps sign-out on the original project, and stops on a CAPTCHA.
 
 ## Quick Start
 

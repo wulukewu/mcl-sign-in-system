@@ -22,6 +22,7 @@ FROM base AS test
 COPY requirements-dev.txt pytest.ini ./
 RUN pip install --no-cache-dir -r requirements-dev.txt
 COPY tests ./tests
+COPY --from=panel /panel/dist ./app/static
 CMD ["pytest", "-q"]
 
 FROM base AS server
