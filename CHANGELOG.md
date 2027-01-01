@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.0](https://github.com/wulukewu/mcl-sign-in-system/compare/v1.6.0...v1.7.0) (2027-01-01)
+
+
+### Features
+
+* **ci:** support optional wireguard tunnel on sign-in/sign-out runners ([de894f5](https://github.com/wulukewu/mcl-sign-in-system/commit/de894f563046beec5e7e1921a2abfbdb46b7d8b7))
+* **server:** add self-hosted scheduler with web panel ([#38](https://github.com/wulukewu/mcl-sign-in-system/issues/38)) ([d858a03](https://github.com/wulukewu/mcl-sign-in-system/commit/d858a03ff97c32d0ffe37dd4526a393a033b9603))
+
 ## [1.6.0](https://github.com/wulukewu/mcl-sign-in-system/compare/v1.5.10...v1.6.0) (2025-10-25)
 
 
