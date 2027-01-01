@@ -1,0 +1,7 @@
+.env
+wg0.conf
+data
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+frontend/dist

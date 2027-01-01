@@ -1,0 +1,21 @@
+# Optional. Sends only the punching browser through WireGuard; the panel is not affected.
+# Enable with COMPOSE_FILE in .env (see .env.example). If the tunnel is down, punches fail
+# with a notification instead of silently using the normal network.
+services:
+  wireguard:
+    # The project only publishes "latest", so pin the build that was tested (e000749).
+    image: ghcr.io/windtf/wireproxy@sha256:c6c6b7dde15fa59b0bbc7a6c5a434bbfc66387eaa3d49581e61daed4c1780c4d
+    restart: unless-stopped
+    user: "0:0" # wg0.conf is normally readable by its owner only
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    command: ["--config", "/etc/wireproxy/wireproxy.conf"]
+    volumes:
+      - ./wireproxy.conf:/etc/wireproxy/wireproxy.conf:ro
+      - ${WG_CONF:-./wg0.conf}:/etc/wireproxy/wg0.conf:ro
+
+  app:
+    depends_on:
+      - wireguard
+    environment:
+      BROWSER_PROXY: socks5://wireguard:1080

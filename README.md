@@ -1,17 +1,22 @@
-# MCL Automatic Sign-in System
+# NCU Work-Study Attendance
 
 ![GitHub last commit](https://img.shields.io/github/last-commit/wulukewu/mcl-sign-in-system?style=for-the-badge)
 ![GitHub issues](https://img.shields.io/github/issues/wulukewu/mcl-sign-in-system?style=for-the-badge)
 ![Docker Pulls](https://img.shields.io/docker/pulls/wulukewu/mcl-sign-in-system?style=for-the-badge)
 ![Docker Image Size (tag)](https://img.shields.io/docker/image-size/wulukewu/mcl-sign-in-system/latest?label=latest%20image%20size&style=for-the-badge)
 
-An auto sign-in/sign-out system for NCU HumanSys.
+Schedule work-study punches in National Central University's HumanSys. Originally built for MCL, the self-hosted panel supports students working across departments and projects. This is an independent tool, not a university service.
 
 ## Hub
 
 **GitHub**: [wulukewu/mcl-sign-in-system](https://github.com/wulukewu/mcl-sign-in-system)
 
 **Docker Hub**: [wulukewu/mcl-sign-in-system](https://hub.docker.com/r/wulukewu/mcl-sign-in-system)
+
+## Two Ways to Run
+
+- **GitHub Actions or a one-off container** (this page): one person, one action per run.
+- **Self-hosted server** ([server/README.md](server/README.md), in Chinese): an always-on web panel with per-user schedules, project selection by shift, monthly hours by project, optional WireGuard, and Discord notifications. It verifies each punch, keeps sign-out on the original project, and stops on a CAPTCHA.
 
 ## Quick Start
 
